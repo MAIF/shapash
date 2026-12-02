@@ -120,45 +120,23 @@ def block(method: Callable[..., Any]) -> Callable[..., pn.Column]:
     return wrapped
 
 
-class ReportBlockMixin:
-    """Base mixin providing built-in and user-extensible smart report blocks."""
+class BaseReportBlocks:
+    """Report runtime shared by every modality: YAML dispatch and the generic blocks.
 
-    def __init__(
-        self,
-        explainer: SmartExplainer | None = None,
-        x_train: pd.DataFrame | None = None,
-        y_train: pd.Series | pd.DataFrame | list[Any] | None = None,
-        y_test: pd.Series | pd.DataFrame | list[Any] | None = None,
-        max_points: int = 200,
-    ) -> None:
-        self.smart_explainer = explainer
-        self.explainer = explainer.explainer if explainer else None
-        self.x_train_init = x_train
-        self.x_train_pre = self._preprocess_train_data(x_train)
-        self.x_init = getattr(self.explainer, "x_init", None)
-        self.df_train_test = self._create_train_test_df(test=self.x_init, train=self.x_train_pre)
-        self.y_train, self.target_name_train = self._get_values_and_name(y_train, "target")
-        self.y_test, self.target_name_test = self._get_values_and_name(y_test, "target")
-        self.target_name = self.target_name_train if self.target_name_train is not None else self.target_name_test
-        self.max_points = max_points
+    Subclasses add ``block_<type>`` methods and set ``y_test``/``y_pred`` when ground truth and
+    predictions are available, which ``block_performance_metrics`` reads.
+    """
+
+    def __init__(self) -> None:
+        self.y_test: TargetValues | None = None
+        self.y_pred: TargetValues | None = None
         self._inside_group = False
         self.class_navigation_items: dict[str, list[dict[str, str]]] = {}
-
-        if self.explainer is not None:
-            if self.explainer.y_pred is not None:
-                self.y_pred, _ = self._get_values_and_name(self.explainer.y_pred, "prediction")
-            else:
-                self.y_pred = self.explainer.model.predict(self.explainer.x_encoded)
-        else:
-            self.y_pred = None
 
     def render_block(self, block_cfg: ReportBlockConfig) -> pn.viewable.Viewable | None:
         """Dispatch one YAML block entry to the matching block_* method."""
         block_type = block_cfg.get("type", "")
         params = block_cfg.get("params", {})
-        if block_type == "class_explainability":
-            params = dict(params)
-            params["navigation_id"] = block_cfg.get("_section_id", "class-explainability")
 
         if block_type == "group":
             previous_inside_group = getattr(self, "_inside_group", False)
@@ -185,6 +163,10 @@ class ReportBlockMixin:
                 return self._render_custom(block_cfg)
             logger.warning("Unknown block type '%s' - skipped.", block_type)
             return None
+
+        # Blocks that add per-class navigation entries anchor them under their own section id.
+        if "navigation_id" in inspect.signature(method).parameters:
+            params = {**params, "navigation_id": block_cfg.get("_section_id", block_type.replace("_", "-"))}
 
         try:
             result = method(**params)
@@ -337,6 +319,82 @@ class ReportBlockMixin:
             sizing_mode="stretch_width",
         )
 
+    def block_performance_metrics(
+        self,
+        title: str = "Model performance",
+        color: str = "orange",
+        metrics: list[dict[str, Any]] | None = None,
+    ) -> pn.Column:
+        """Compute and render selected evaluation metrics as badges.
+
+        Parameters
+        ----------
+        title : str, default="Model performance"
+            Section title displayed above metric badges.
+        color : str, default="orange"
+            Badge color name used for rendered metric pills.
+        metrics : list[dict[str, Any]] or None, default=None
+            Metric specifications: ``path`` (import path of a ``metric(y_true, y_pred)`` function),
+            optional display ``name`` and optional keyword ``params`` such as
+            ``{"average": "macro"}``.
+
+        Returns
+        -------
+        pn.Column
+            Panel column containing computed metric badges.
+
+        Examples
+        --------
+        >>> runtime.block_performance_metrics(metrics=[{"path": "sklearn.metrics.accuracy_score"}])
+        """
+        if self.y_test is None or self.y_pred is None:
+            raise ValueError("performance_metrics block requires y_test and y_pred.")
+
+        metric_items = []
+        if metrics is None:
+            metrics = []
+        for metric_cfg in metrics:
+            metric_path = metric_cfg.get("path")
+            metric_name = metric_cfg.get("name", metric_path)
+            if not metric_path:
+                continue
+            module_path, fn_name = metric_path.rsplit(".", 1)
+            metric_fn = getattr(importlib.import_module(module_path), fn_name)
+            value = metric_fn(self.y_test, self.y_pred, **metric_cfg.get("params", {}))
+            metric_items.append({"label": metric_name, "value": f"{value:,.2f}", "color": color})
+
+        return self.block_badge_row(title=title, badges=metric_items)
+
+
+class ReportBlockMixin(BaseReportBlocks):
+    """Tabular report runtime: the generic blocks plus the SmartExplainer blocks."""
+
+    def __init__(
+        self,
+        explainer: SmartExplainer | None = None,
+        x_train: pd.DataFrame | None = None,
+        y_train: pd.Series | pd.DataFrame | list[Any] | None = None,
+        y_test: pd.Series | pd.DataFrame | list[Any] | None = None,
+        max_points: int = 200,
+    ) -> None:
+        super().__init__()
+        self.smart_explainer = explainer
+        self.explainer = explainer.explainer if explainer else None
+        self.x_train_init = x_train
+        self.x_train_pre = self._preprocess_train_data(x_train)
+        self.x_init = getattr(self.explainer, "x_init", None)
+        self.df_train_test = self._create_train_test_df(test=self.x_init, train=self.x_train_pre)
+        self.y_train, self.target_name_train = self._get_values_and_name(y_train, "target")
+        self.y_test, self.target_name_test = self._get_values_and_name(y_test, "target")
+        self.target_name = self.target_name_train if self.target_name_train is not None else self.target_name_test
+        self.max_points = max_points
+
+        if self.explainer is not None:
+            if self.explainer.y_pred is not None:
+                self.y_pred, _ = self._get_values_and_name(self.explainer.y_pred, "prediction")
+            else:
+                self.y_pred = self.explainer.model.predict(self.explainer.x_encoded)
+
     @block
     def block_global_analysis(self, title: str = "") -> BlockContent:
         """Render global summary statistics for prediction and training datasets.
@@ -467,50 +525,6 @@ class ReportBlockMixin:
         ]
 
         return title, content
-
-    def block_performance_metrics(
-        self,
-        title: str = "Model performance",
-        color: str = "orange",
-        metrics: list[dict[str, str]] | None = None,
-    ) -> pn.Column:
-        """Compute and render selected evaluation metrics as badges.
-
-        Parameters
-        ----------
-        title : str, default="Model performance"
-            Section title displayed above metric badges.
-        color : str, default="orange"
-            Badge color name used for rendered metric pills.
-        metrics : list[dict[str, str]] or None, default=None
-            Metric specifications with import path and optional display name.
-
-        Returns
-        -------
-        pn.Column
-            Panel column containing computed metric badges.
-
-        Examples
-        --------
-        >>> runtime.block_performance_metrics(metrics=[{"path": "sklearn.metrics.accuracy_score"}])
-        """
-        if self.y_test is None or self.y_pred is None:
-            raise ValueError("performance_metrics block requires y_test and y_pred.")
-
-        metric_items = []
-        if metrics is None:
-            metrics = []
-        for metric_cfg in metrics:
-            metric_path = metric_cfg.get("path")
-            metric_name = metric_cfg.get("name", metric_path)
-            if not metric_path:
-                continue
-            module_path, fn_name = metric_path.rsplit(".", 1)
-            metric_fn = getattr(importlib.import_module(module_path), fn_name)
-            value = metric_fn(self.y_test, self.y_pred)
-            metric_items.append({"label": metric_name, "value": f"{value:,.2f}", "color": color})
-
-        return self.block_badge_row(title=title, badges=metric_items)
 
     @block
     def block_feature_distribution(
