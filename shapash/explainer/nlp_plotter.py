@@ -612,7 +612,7 @@ class NlpPlotter:
         if not exp.has_ground_truth:
             raise ValueError(
                 "A confusion matrix needs ground truth, but this explanation has no y_true. "
-                "Pass y_true to explain() to enable it."
+                "Pass the labels to explain() as y to enable it."
             )
         cm = exp.confusion_matrix()
         labels = list(exp.label_to_idx)

@@ -998,7 +998,7 @@ class NlpExplanation:
         if self.y_true is None:
             raise ValueError(
                 "A confusion matrix needs ground truth, but this explanation has no y_true. "
-                "Pass y_true to explain() to enable it."
+                "Pass the labels to explain() as y to enable it."
             )
 
         idx_of = self.label_to_idx
