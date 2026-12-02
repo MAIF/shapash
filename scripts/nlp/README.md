@@ -15,6 +15,18 @@ python scripts/nlp/serve_nlp.py --help   # every flag
 
 It uses the GPU if there is one, otherwise the CPU.
 
+## Report
+
+`--report PATH` writes the HTML report of the explanation instead of serving the webapp: the same
+model, data, labels and cache, without the embeddings, projection and Similar Examples corpus. It
+also needs the `[report]` extra.
+
+```bash
+pip install "shapash[nlp,report]"
+python scripts/nlp/serve_nlp.py --report nlp_report.html
+python scripts/nlp/serve_nlp.py --report nlp_report.html --n 200 --attribution lig
+```
+
 ## Caching
 
 The first run computes contributions, embeddings and the 2-D projection, and writes them under
