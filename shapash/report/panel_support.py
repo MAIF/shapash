@@ -144,6 +144,11 @@ def _auto_style_viewable(viewable: Any, method_name: str | None = None) -> Any:
                     _add_css_classes(child, "badge-pill")
         return viewable
 
+    if isinstance(viewable, (pn.Tabs, pn.GridBox)):
+        for child in viewable.objects:
+            _auto_style_viewable(child, method_name=method_name)
+        return viewable
+
     if isinstance(viewable, pn.Column):
         if method_name == "block_project_information":
             _add_css_classes(viewable, "project-info-grid")
@@ -161,9 +166,7 @@ def _auto_style_viewable(viewable: Any, method_name: str | None = None) -> Any:
         return viewable
 
     method_info = f" in '{method_name}'" if method_name else ""
-    allowed_types = (
-        "Markdown, HTML, DataFrame, Plotly, Select, Tabulator, Spacer, ParamFunction, ParamMethod, Row, Column"
-    )
+    allowed_types = "Markdown, HTML, DataFrame, Plotly, Select, Tabulator, Spacer, ParamFunction, ParamMethod, Row, Column, Tabs, GridBox"
     raise TypeError(
         f"Unsupported Panel object type returned{method_info}: {type(viewable).__name__}. "
         f"Allowed Panel return types: {allowed_types}."

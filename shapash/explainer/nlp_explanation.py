@@ -27,11 +27,13 @@ import numpy as np
 import pandas as pd
 
 from shapash.__version__ import __version__ as _shapash_version
+from shapash._optional import import_optional_module
 from shapash.backend.nlp_backend import is_punctuation
 from shapash.compute.hashing import hash_corpus
 
 if TYPE_CHECKING:
     from shapash.explainer.nlp_plotter import NlpPlotter
+    from shapash.report.nlp_blocks import NlpReportBlocks
 
 _PROB_PREFIX = "y_prob__"
 
@@ -570,6 +572,51 @@ class NlpExplanation:
         from shapash.explainer.nlp_plotter import NlpPlotter  # noqa: PLC0415
 
         return NlpPlotter(self)
+
+    def generate_report(
+        self,
+        output_file: str | Path,
+        yaml_path: str | Path | None = None,
+        block_instance: NlpReportBlocks | None = None,
+    ) -> None:
+        """Write an HTML report on this explanation: model, dataset, word importance, performance, examples.
+
+        Needs no model, so it also works on an explanation reloaded with :meth:`load`. Blocks that
+        need ground truth show a note instead when ``y_true`` was not given to ``explain()``.
+
+        Parameters
+        ----------
+        output_file : str or Path
+            Path of the HTML file to write.
+        yaml_path : str or Path, optional
+            Report configuration. Defaults to the packaged NLP template, which
+            ``shapash.report.export_report_yml(ReportTemplate.DEFAULT_NLP)`` copies for editing.
+        block_instance : NlpReportBlocks, optional
+            Block runtime to render with, e.g. a subclass adding ``block_<type>`` methods. Defaults
+            to ``NlpReportBlocks(self)``.
+
+        Raises
+        ------
+        ImportError
+            If the ``report`` extra is not installed.
+
+        Examples
+        --------
+        >>> explanation.generate_report("report.html")
+        """
+        import_optional_module("panel", extra="Install it with: pip install shapash[report]")
+        # Imported here: the report stack (panel, plotly, dash) is optional and heavy.
+        from shapash.report.common import ReportTemplate  # noqa: PLC0415
+        from shapash.report.core import generate_report  # noqa: PLC0415
+        from shapash.report.nlp_blocks import NlpReportBlocks  # noqa: PLC0415
+
+        config_file = (
+            Path(yaml_path)
+            if yaml_path is not None
+            else Path(__file__).resolve().parent.parent / "report" / "assets" / str(ReportTemplate.DEFAULT_NLP)
+        )
+        runtime = block_instance if block_instance is not None else NlpReportBlocks(self)
+        generate_report(runtime=runtime, config_file=config_file, output_file=str(output_file))
 
     def resolve_lowercase(self, lowercase: bool | None = None) -> bool:
         """Decide whether word units should be case-folded, deferring to the model by default.
