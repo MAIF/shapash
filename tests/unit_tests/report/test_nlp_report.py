@@ -11,7 +11,14 @@ import pytest
 from shapash.explainer.nlp_explanation import NlpExplanation
 from shapash.report import ReportTemplate, export_report_yml
 from shapash.report.blocks import BaseReportBlocks, block
-from shapash.report.nlp_blocks import NO_GROUND_TRUTH, NO_PROBABILITIES, NlpReportBlocks, select_rows
+from shapash.report.nlp_blocks import (
+    NO_COUNTERFACTUALS,
+    NO_GROUND_TRUTH,
+    NO_NEIGHBORS,
+    NO_PROBABILITIES,
+    NlpReportBlocks,
+    select_rows,
+)
 
 LABELS = ["neg", "neu", "pos"]
 
@@ -60,6 +67,52 @@ def _markdown(column: pn.Column) -> str:
 
 def _figures(column: pn.Column) -> list:
     return [pane.object for pane in column.select(pn.pane.Plotly)]
+
+
+def _with_class_probabilities(exp: NlpExplanation) -> NlpExplanation:
+    """One probability column per class; row 0 is borderline between ``neu`` and ``pos``."""
+    prob = pd.DataFrame(
+        [[0.1, 0.4, 0.5], [0.0, 0.1, 0.9], [0.0, 0.1, 0.9], [0.9, 0.1, 0.0], [0.95, 0.05, 0.0], [0.0, 0.1, 0.9]],
+        index=exp.texts.index,
+        columns=LABELS,
+    )
+    return replace(exp, y_prob=prob)
+
+
+def _counterfactuals(exp: NlpExplanation) -> pd.DataFrame:
+    """Rows 0 and 5 change without "good", row 3 without two words, row 2 does not change."""
+    return pd.DataFrame(
+        {
+            "sample": [0, 2, 3, 5],
+            "text": exp.texts.iloc[[0, 2, 3, 5]].tolist(),
+            "label": ["pos", "pos", "neg", "pos"],
+            "prob": [0.9, 0.8, 0.7, 0.55],
+            "n_edits": [1, 0, 2, 1],
+            "words": [["good"], [], ["boring", "bad"], ["good"]],
+            "edits": [["−good"], [], ["−boring", "−bad"], ["−good"]],
+            "new_text": ["movie", None, "and", "good"],
+            "new_label": ["neg", None, "pos", "neg"],
+            "new_prob": [0.6, np.nan, 0.7, 0.8],
+        }
+    )
+
+
+def _neighbors(exp: NlpExplanation) -> pd.DataFrame:
+    """Both errors audited: row 1's neighbours carry its predicted label, row 4's its true one."""
+    return pd.DataFrame(
+        {
+            "sample": [1, 1, 4, 4],
+            "text": exp.texts.iloc[[1, 1, 4, 4]].tolist(),
+            "rank": [1, 2, 1, 2],
+            "score": [0.99, 0.98, 0.97, 0.96],
+            "neighbor_text": ["train a", "train b", "train c", "train d"],
+            "neighbor_label": ["pos", "pos", "pos", "pos"],
+        }
+    )
+
+
+def _tables(column: pn.Column) -> list[pd.DataFrame]:
+    return [pane.object for pane in column.select(pn.pane.DataFrame)]
 
 
 class TestSelectRows:
@@ -244,6 +297,133 @@ class TestBlocks:
         assert "No sample matches" in _markdown(column)
 
 
+class TestClassOverlap:
+    def test_contested_texts_are_borderline_or_confused(self):
+        exp = _with_class_probabilities(_explanation())
+        column = NlpReportBlocks(exp).block_class_overlap(min_occurrences=1)
+        table = _tables(column)[0].set_index("Classes")
+        # neg/pos: rows 1 and 4 are confused, one each way. neu/pos: row 0 is borderline.
+        assert table.loc["neg / pos", "Contested texts"] == "2 (33%)"
+        assert table.loc["neg / pos", "Errors (true → predicted)"] == "neg → pos: 1, pos → neg: 1"
+        assert table.loc["neu / pos", "Borderline texts"] == 1
+        assert "neg / neu" not in table.index
+        assert column.select(pn.Tabs)[0]._names == list(table.index)
+        assert "Sample s0" in _markdown(column)
+
+    def test_shared_words_push_toward_both_classes(self):
+        exp = _with_class_probabilities(_explanation())
+        values = [
+            np.full((len(t), 3), [0.5, -0.1, 0.4]) if "good" not in t else np.zeros((len(t), 3))
+            for t in exp.token_strings
+        ]
+        column = NlpReportBlocks(replace(exp, values=values)).block_class_overlap(min_occurrences=1, n_words=20)
+        table = _tables(column)[0].set_index("Classes")["Words pushing toward both"]
+        assert set(table["neg / pos"].split(", ")) == {"bad", "plot", "boring", "and", "fine", "10"}
+        assert table["neu / pos"] == "-"
+
+    def test_columns_follow_what_the_explanation_holds(self):
+        without_truth = _with_class_probabilities(_explanation(with_true=False))
+        table = _tables(NlpReportBlocks(without_truth).block_class_overlap())[0]
+        assert list(table["Classes"]) == ["neu / pos"]
+        assert "Errors (true → predicted)" not in table.columns
+        table = _tables(NlpReportBlocks(_explanation(with_prob=False)).block_class_overlap())[0]
+        assert "Borderline texts" not in table.columns
+
+    def test_neighbors_of_contested_texts(self):
+        exp = _with_class_probabilities(_explanation())
+        neighbors = _neighbors(exp)
+        neighbors["neighbor_label"] = ["pos", "neg", "pos", "pos"]
+        column = NlpReportBlocks(exp, neighbors=neighbors).block_class_overlap()
+        table = _tables(column)[0].set_index("Classes")
+        # neg/pos is contested on rows 1 and 4; no other text was audited.
+        assert table.loc["neg / pos", "Nearest training examples"] == "neg 25%, pos 75%"
+        assert table.loc["neg / pos", "Both labels nearby"] == "50%"
+        assert table.loc["neu / pos", "Both labels nearby"] == "-"
+        more = neighbors.iloc[:2].assign(sample=2, text=exp.texts.iloc[2])
+        column = NlpReportBlocks(exp, neighbors=pd.concat([neighbors, more])).block_class_overlap()
+        assert _tables(column)[0].set_index("Classes").loc["neg / pos", "Both labels nearby"] == (
+            "50% (other texts: 100%)"
+        )
+
+    def test_examples_are_hidden_behind_a_button(self):
+        column = NlpReportBlocks(_with_class_probabilities(_explanation())).block_class_overlap()
+        assert [button.name for button in column.select(pn.widgets.Toggle)] == ["Show examples"]
+        assert not column.select(pn.Tabs)[0].visible
+
+    @pytest.mark.parametrize("kwargs", [{"with_true": False, "with_prob": False}, {"n_classes": 1}])
+    def test_not_available(self, kwargs):
+        assert "Not available" in _markdown(NlpReportBlocks(_explanation(**kwargs)).block_class_overlap())
+
+    def test_nothing_contested(self):
+        exp = _explanation(with_prob=False)
+        column = NlpReportBlocks(replace(exp, y_true=exp.y_pred.copy())).block_class_overlap()
+        assert "No text is contested" in _markdown(column)
+
+
+class TestAudits:
+    def test_robustness(self):
+        exp = _explanation()
+        column = NlpReportBlocks(exp, counterfactuals=_counterfactuals(exp)).block_counterfactual_robustness()
+        shares, words, examples = _tables(column)
+        shares = shares.set_index("Predicted class")
+        assert shares.loc["All classes"].tolist() == [4, "50%", "75%"]
+        assert shares.loc["pos"].tolist() == [3, "67%", "67%"]
+        assert "neu" not in shares.index
+        assert words.iloc[0].tolist() == ["good", 2, 3, "pos → neg"]
+        # One row per edit, the most common word first.
+        assert examples["Edit"].tolist() == ["−good", "−boring, −bad"]
+        assert examples["Sample"].tolist() == ["s0", "s3"]
+        assert examples["After"].tolist() == ["neg (0.60)", "pos (0.70)"]
+
+    def test_robustness_without_audit_or_change(self):
+        exp = _explanation()
+        assert NO_COUNTERFACTUALS in _markdown(NlpReportBlocks(exp).block_counterfactual_robustness())
+        unchanged = _counterfactuals(exp).assign(n_edits=0)
+        column = NlpReportBlocks(exp, counterfactuals=unchanged).block_counterfactual_robustness()
+        assert "No edit changing the prediction" in _markdown(column)
+
+    def test_error_analysis_tells_what_the_neighbors_are_labelled(self):
+        exp = _explanation()
+        column = NlpReportBlocks(exp, neighbors=_neighbors(exp)).block_error_analysis()
+        text = _markdown(column)
+        assert "**1 of 2 errors (50%)**: all 2 carry the predicted label" in text
+        assert "**1 of 2 errors (50%)**: at least 2 of 2 carry the true label" in text
+        assert "For correct predictions" not in text
+        summary, *examples = _tables(column)
+        assert summary.to_numpy().tolist() == [
+            ["All errors", 2, "50%", "50%", 1, 1],
+            ["neg → pos", 1, "100%", "0%", 1, 0],
+            ["pos → neg", 1, "0%", "100%", 0, 1],
+        ]
+        assert [table["Label"].tolist() for table in examples] == [["pos", "pos"], ["pos", "pos"]]
+        assert NO_NEIGHBORS in _markdown(NlpReportBlocks(exp).block_error_analysis())
+
+    def test_error_analysis_compares_with_correct_predictions(self):
+        exp = _explanation()
+        correct = _neighbors(exp).iloc[:2].assign(sample=0, text=exp.texts.iloc[0], neighbor_label=["pos", "neg"])
+        neighbors = pd.concat([_neighbors(exp), correct])
+        text = _markdown(NlpReportBlocks(exp, neighbors=neighbors).block_error_analysis())
+        assert "For correct predictions, **50%** carry the predicted label" in text
+        text = _markdown(NlpReportBlocks(exp, neighbors=correct).block_error_analysis())
+        assert "covers no misclassified text" in text
+
+    def test_examples_show_neighbors_of_audited_samples_only(self):
+        exp = _explanation()
+        runtime = NlpReportBlocks(exp, neighbors=_neighbors(exp))
+        assert len(_tables(runtime.block_local_examples(selection="misclassified"))) == 2
+        assert _tables(runtime.block_local_examples(selection="misclassified", show_neighbors=False)) == []
+        assert _tables(runtime.block_local_examples(selection="first", n=1)) == []
+
+    @pytest.mark.parametrize("name", ["counterfactuals", "neighbors"])
+    def test_refuses_an_audit_of_other_texts(self, name):
+        exp = _explanation()
+        audit = {"counterfactuals": _counterfactuals, "neighbors": _neighbors}[name](exp)
+        with pytest.raises(ValueError, match=name):
+            NlpReportBlocks(exp, **{name: audit.assign(text="other")})
+        with pytest.raises(ValueError, match=name):
+            NlpReportBlocks(exp, **{name: audit.assign(sample=99)})
+
+
 class TestBaseReportBlocks:
     def test_performance_metrics_reads_y_test_and_y_pred(self):
         runtime = BaseReportBlocks()
@@ -265,6 +445,16 @@ class TestGenerateReport:
         html_text = output.read_text(encoding="utf-8")
         for title in ("Model analysis", "Word importance", "Error analysis", "Suspicious words", "Class prototypes"):
             assert title in html_text
+
+    def test_audits(self, tmp_path):
+        exp = _explanation()
+        output = tmp_path / "report.html"
+        exp.generate_report(output, counterfactuals=_counterfactuals(exp), neighbors=_neighbors(exp))
+        html_text = output.read_text(encoding="utf-8")
+        assert "Least expected changes" in html_text
+        assert "train a" in html_text
+        with pytest.raises(ValueError, match="block_instance"):
+            exp.generate_report(output, block_instance=NlpReportBlocks(exp), neighbors=_neighbors(exp))
 
     def test_custom_runtime_and_template(self, tmp_path):
         class CustomBlocks(NlpReportBlocks):

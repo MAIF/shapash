@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -28,8 +29,15 @@ NO_GROUND_TRUTH = (
     "or attach them with `explanation.relabelled(explanation.texts, y_true=...)`.*"
 )
 NO_PROBABILITIES = "*Not available: this explanation has no predicted probabilities.*"
+NO_COUNTERFACTUALS = (
+    "*Not computed: pass `counterfactuals=explainer.counterfactual_audit(explanation)` to `generate_report()`.*"
+)
+NO_NEIGHBORS = (
+    "*Training examples not computed: pass `neighbors=explainer.neighbor_audit(explanation)` to `generate_report()`.*"
+)
 SELECTIONS = ("misclassified", "confident", "uncertain", "prototype", "first")
 ALL_CLASSES = "All classes"
+BOTH_NEARBY = "Both labels nearby"
 
 
 def _confidence(explanation: NlpExplanation) -> np.ndarray | None:
@@ -97,6 +105,31 @@ def select_rows(explanation: NlpExplanation, selection: str, n: int) -> list[int
     return order[:n].tolist()
 
 
+def _check_audit(explanation: NlpExplanation, audit: pd.DataFrame | None, name: str) -> None:
+    """Refuse an audit whose rows do not point at the same texts in ``explanation``."""
+    if audit is None or audit.empty:
+        return
+    samples = audit["sample"].to_numpy()
+    if (
+        samples.max() >= explanation.n_samples
+        or (explanation.texts.iloc[samples].astype(str).to_numpy() != audit["text"].to_numpy()).any()
+    ):
+        raise ValueError(f"`{name}` was computed on other texts than this explanation's.")
+
+
+def _top_two(explanation: NlpExplanation) -> tuple[np.ndarray, np.ndarray] | None:
+    """Two most probable classes per sample, ``(n, 2)`` sorted by index, and the gap between them.
+
+    ``None`` without one probability column per class.
+    """
+    names = list(explanation.label_to_idx)
+    if explanation.y_prob is None or len(names) < 2 or [str(c) for c in explanation.y_prob.columns] != names:
+        return None
+    prob = explanation.y_prob.to_numpy(dtype=float)
+    ranked = np.sort(prob, axis=1)
+    return np.sort(np.argsort(-prob, axis=1, kind="stable")[:, :2], axis=1), ranked[:, -1] - ranked[:, -2]
+
+
 def _tabs(panels: dict[str, Any]) -> pn.Tabs:
     """One tab per entry of ``panels``.
 
@@ -104,6 +137,19 @@ def _tabs(panels: dict[str, Any]) -> pn.Tabs:
     every combination of every select in the report, which multiplies the file size.
     """
     return pn.Tabs(*[(name, _coerce_viewable(item)) for name, item in panels.items()], sizing_mode="stretch_width")
+
+
+def _table(df: pd.DataFrame) -> pn.pane.DataFrame:
+    """Full-width table without its index."""
+    return pn.pane.DataFrame(df, index=False, sizing_mode="stretch_width")
+
+
+def _behind_button(panel: pn.viewable.Viewable, name: str) -> pn.Column:
+    """``panel``, hidden until the button called ``name`` is pressed. Runs in the browser, without a server."""
+    panel.visible = False
+    button = pn.widgets.Toggle(name=name, value=False, width=160)
+    button.jslink(panel, value="visible")
+    return pn.Column(button, panel, sizing_mode="stretch_width")
 
 
 class NlpReportBlocks(BaseReportBlocks):
@@ -118,11 +164,30 @@ class NlpReportBlocks(BaseReportBlocks):
         The explained batch to report on.
     palette_name : str, default="default"
         Shapash palette used by the distribution plots.
+    counterfactuals : pandas.DataFrame, optional
+        Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.counterfactual_audit`.
+    neighbors : pandas.DataFrame, optional
+        Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.neighbor_audit`.
+
+    Raises
+    ------
+    ValueError
+        If an audit was computed on other texts than the explanation's.
     """
 
-    def __init__(self, explanation: NlpExplanation, palette_name: str = "default") -> None:
+    def __init__(
+        self,
+        explanation: NlpExplanation,
+        palette_name: str = "default",
+        counterfactuals: pd.DataFrame | None = None,
+        neighbors: pd.DataFrame | None = None,
+    ) -> None:
         super().__init__()
+        _check_audit(explanation, counterfactuals, "counterfactuals")
+        _check_audit(explanation, neighbors, "neighbors")
         self.explanation = explanation
+        self.counterfactuals = counterfactuals
+        self.neighbors = neighbors
         self.style_dict = define_style(resolve_colors(palette_name))
         # String forms, the same matching confusion_matrix() uses between labels and class names.
         self.y_pred = [str(v) for v in explanation.y_pred.tolist()]
@@ -130,8 +195,95 @@ class NlpReportBlocks(BaseReportBlocks):
             self.y_test = [str(v) for v in explanation.y_true.tolist()]
 
     # ── helpers ─────────────────────────────────────────────────────────────────────────
-    def _example(self, row: int) -> list[Any]:
-        """One sample: its labels, its tokens shaded toward the predicted class."""
+    def _neighbor_table(self, row: int, n: int = 3) -> list[Any]:
+        """The ``n`` training examples nearest to a sample, or nothing when it was not audited."""
+        if self.neighbors is None:
+            return []
+        found = self.neighbors[self.neighbors["sample"] == row].nsmallest(n, "rank")
+        if found.empty:
+            return []
+        table = pd.DataFrame(
+            {
+                "Nearest training examples": found["neighbor_text"],
+                "Label": found["neighbor_label"],
+                "Similarity": found["score"].map("{:.3f}".format),
+            }
+        )
+        return [_table(table)]
+
+    def _neighbor_share(self, label: np.ndarray | str) -> pd.Series:
+        """Share of each audited sample's neighbours labelled ``label``: one class, or one label per sample."""
+        assert self.neighbors is not None  # noqa: S101 - checked by the callers
+        samples = self.neighbors["sample"].to_numpy()
+        wanted = np.broadcast_to(label, self.explanation.n_samples)[samples]
+        return pd.Series(self.neighbors["neighbor_label"].to_numpy() == wanted).groupby(samples).mean()
+
+    def _neighbors_of_errors(self, true: np.ndarray, pred: np.ndarray, cells: list[tuple[str, str]]) -> list[Any]:
+        """How the training examples nearest to the errors are labelled, overall and per (true, predicted) cell."""
+        heading = "### Training examples nearest to the errors"
+        if self.neighbors is None or self.neighbors.empty:
+            return [heading, NO_NEIGHBORS]
+        shares = pd.DataFrame({"pred": self._neighbor_share(pred), "true": self._neighbor_share(true)})
+        wrong = pd.Series(true != pred).loc[shares.index]
+        errors, correct = shares[wrong], shares[~wrong]
+        if errors.empty:
+            return [heading, "*The neighbour audit covers no misclassified text.*"]
+
+        k = int(self.neighbors["rank"].max())
+        majority = k // 2 + 1
+        unanimous, right = (errors["pred"] == 1).sum(), (errors["true"] > 0.5).sum()
+        summary = (
+            f"Of the {k} training examples nearest to a misclassified text, on average **{errors['pred'].mean():.0%}** "
+            f"carry the predicted (wrong) label and **{errors['true'].mean():.0%}** the true one."
+        )
+        if not correct.empty:
+            summary += f" For correct predictions, **{correct['pred'].mean():.0%}** carry the predicted label."
+        summary += (
+            f"\n\n- **{unanimous} of {len(errors)} errors ({unanimous / len(errors):.0%})**: all {k} carry the "
+            "predicted label."
+            f"\n- **{right} of {len(errors)} errors ({right / len(errors):.0%})**: at least {majority} of {k} carry "
+            "the true label."
+        )
+        groups = {"All errors": errors} | {
+            f"{t} → {p}": errors[(true[errors.index] == t) & (pred[errors.index] == p)] for t, p in cells
+        }
+        table = pd.DataFrame(
+            [
+                {
+                    "Error (true → predicted)": name,
+                    "Texts": len(group),
+                    "Training examples with the predicted label": f"{group['pred'].mean():.0%}",
+                    "With the true label": f"{group['true'].mean():.0%}",
+                    f"Texts where all {k} have the predicted label": int((group["pred"] == 1).sum()),
+                    f"Texts where at least {majority} of {k} have the true label": int((group["true"] > 0.5).sum()),
+                }
+                for name, group in groups.items()
+                if not group.empty
+            ]
+        )
+        return [
+            heading,
+            pn.pane.Markdown(summary, css_classes=["shapash-callout"]),
+            _table(table),
+            "*Similarity is measured in the model's own representation, so neighbours tend to share the predicted "
+            "label. They show what the model takes the text for, not which label is right.*",
+        ]
+
+    def _neighbors_of_pair(self, a: str, b: str, contested: np.ndarray, others: np.ndarray) -> dict[str, str]:
+        """How the training examples nearest to the texts contested between two classes are labelled."""
+        shares = pd.DataFrame({"a": self._neighbor_share(a), "b": self._neighbor_share(b)})
+        both = (shares > 0).all(axis=1)
+        audited, rest = shares.index.intersection(contested), shares.index.intersection(others)
+        if audited.empty:
+            return {"Nearest training examples": "-", BOTH_NEARBY: "-"}
+        mean = shares.loc[audited].mean()
+        nearby = f"{both[audited].mean():.0%}"
+        if not rest.empty:
+            nearby += f" (other texts: {both[rest].mean():.0%})"
+        return {"Nearest training examples": f"{a} {mean['a']:.0%}, {b} {mean['b']:.0%}", BOTH_NEARBY: nearby}
+
+    def _example(self, row: int, show_neighbors: bool = True) -> list[Any]:
+        """One sample: its labels, its tokens shaded toward the predicted class, its nearest training examples."""
         exp = self.explanation
         summary = f"**Sample {exp.texts.index[row]}**: predicted **{exp.y_pred.iloc[row]}**"
         if exp.y_prob is not None:
@@ -139,7 +291,8 @@ class NlpReportBlocks(BaseReportBlocks):
         if exp.y_true is not None:
             summary += f", true **{exp.y_true.iloc[row]}**"
         sentence = exp.plot.sentence(row=row, label_idx=predicted_label_idx(exp, row))
-        return [summary, pn.pane.HTML(dash_component_to_html(sentence))]
+        items: list[Any] = [summary, pn.pane.HTML(dash_component_to_html(sentence))]
+        return items + self._neighbor_table(row) if show_neighbors else items
 
     # ── blocks ──────────────────────────────────────────────────────────────────────────
     @block
@@ -389,7 +542,8 @@ class NlpReportBlocks(BaseReportBlocks):
 
         Each of the ``n_cells`` largest off-diagonal cells (true class, predicted class) gets the
         words pushing toward the predicted class and toward the true one, computed on that cell's
-        samples only, and its most confident examples.
+        samples only, and its most confident examples. With a neighbour audit, a summary tells which
+        labels the training examples nearest to the errors carry.
 
         Parameters
         ----------
@@ -424,6 +578,8 @@ class NlpReportBlocks(BaseReportBlocks):
 
         true = exp.y_true.astype(str).to_numpy()  # type: ignore[union-attr]
         pred = exp.y_pred.astype(str).to_numpy()
+        content += self._neighbors_of_errors(true, pred, [(names[t], names[p]) for t, p in cells])
+        content.append("### Words and examples per error type")
         confidence = _confidence(exp)
         panels: dict[str, Any] = {}
         for t, p in cells:
@@ -450,6 +606,212 @@ class NlpReportBlocks(BaseReportBlocks):
                 sizing_mode="stretch_width",
             )
         return title, [*content, _tabs(panels)]
+
+    @block
+    def block_class_overlap(
+        self,
+        title: str = "Class overlap",
+        n_pairs: int = 5,
+        margin: float = 0.5,
+        n_words: int = 5,
+        min_occurrences: int = 3,
+        n_examples: int = 3,
+    ) -> BlockContent:
+        """Render the pairs of classes the model separates least, which may overlap by definition.
+
+        A text is *contested* between two classes when they are its two most probable ones with a
+        gap below ``margin`` (*borderline*), or when it is labelled with one and predicted as the other.
+        With a neighbour audit, also tells whether training examples of both classes lie next to them.
+
+        Parameters
+        ----------
+        title : str, default="Class overlap"
+            Section title.
+        n_pairs : int, default=5
+            Number of pairs, those with the largest share of contested texts.
+        margin : float, default=0.5
+            Probability gap between the two most probable classes below which a text is borderline.
+        n_words : int, default=5
+            Number of shared words per pair: words whose mean contribution is positive toward both
+            classes, and at least 5% of the strongest one's.
+        min_occurrences : int, default=3
+            Words seen fewer times are not listed.
+        n_examples : int, default=3
+            Number of contested texts shown per pair, smallest gap first, behind a button.
+
+        Returns
+        -------
+        pn.Column
+            Section container with one row per pair and one tab of examples per pair.
+        """
+        exp = self.explanation
+        top_two = _top_two(exp)
+        if len(exp.label_to_idx) < 2 or (top_two is None and not exp.has_ground_truth):
+            return title, ["*Not available: needs several classes, and either their probabilities or ground truth.*"]
+        names = np.array(list(exp.label_to_idx))
+        pred = exp.y_pred.astype(str).to_numpy()
+        true = pred if exp.y_true is None else exp.y_true.astype(str).to_numpy()
+        toward = pd.DataFrame(
+            {
+                idx: exp.word_importance(label_idx=idx, n_top=len(exp.word_counts()), min_occurrences=min_occurrences)
+                for idx in range(len(names))
+            }
+        )
+        floor = 0.05 * toward.abs().to_numpy().max(initial=0)
+
+        pairs = []
+        for a, b in combinations(range(len(names)), 2):
+            a_to_b = (true == names[a]) & (pred == names[b])
+            b_to_a = (true == names[b]) & (pred == names[a])
+            borderline = np.zeros(exp.n_samples, dtype=bool)
+            if top_two is not None:
+                borderline = (top_two[0] == (a, b)).all(axis=1) & (top_two[1] < margin)
+            rows = np.flatnonzero(borderline | a_to_b | b_to_a)
+            if len(rows) == 0:
+                continue
+            if top_two is not None:
+                rows = rows[np.argsort(top_two[1][rows], kind="stable")]
+            either = np.isin(true, names[[a, b]]) | np.isin(pred, names[[a, b]])
+            share = len(rows) / either.sum()
+            both = toward[[a, b]].min(axis=1).nlargest(n_words)
+            record = {
+                "Classes": f"{names[a]} / {names[b]}",
+                "Contested texts": f"{len(rows)} ({share:.0%})",
+                "Borderline texts": int(borderline.sum()),
+                "Errors (true → predicted)": f"{names[a]} → {names[b]}: {a_to_b.sum()}, "
+                f"{names[b]} → {names[a]}: {b_to_a.sum()}",
+                "Words pushing toward both": ", ".join(both[both > floor].index) or "-",
+            }
+            if self.neighbors is not None and not self.neighbors.empty:
+                record |= self._neighbors_of_pair(names[a], names[b], rows, np.setdiff1d(np.flatnonzero(either), rows))
+            pairs.append((share, record, rows))
+        if not pairs:
+            return title, ["*No text is contested between two classes.*"]
+
+        pairs = sorted(pairs, key=lambda pair: -pair[0])[:n_pairs]
+        table = pd.DataFrame([record for _, record, _ in pairs])
+        if top_two is None:
+            table = table.drop(columns="Borderline texts")
+        if not exp.has_ground_truth:
+            table = table.drop(columns="Errors (true → predicted)")
+        # One definition per column the table really has.
+        definitions = [
+            "**Contested texts**: borderline, or labelled with one class and predicted as the other. The "
+            "percentage is over the texts labelled or predicted as either class."
+        ]
+        if top_two is not None:
+            definitions.insert(
+                0,
+                f"**Borderline texts**: the two classes are the model's two most probable ones, less than {margin:.2f} "
+                f"apart (for instance {0.5 + margin / 4:.2f} against {0.5 - margin / 4:.2f}).",
+            )
+        if BOTH_NEARBY in table:
+            definitions.append(
+                "**Nearest training examples**: the labels they carry, on average over the contested texts. "
+                f"**{BOTH_NEARBY}**: share of the contested texts that have both labels among them, against the other "
+                "texts of the two classes. A high share means that training texts the model sees as similar carry "
+                "either label."
+            )
+        intro = (
+            "\n".join(f"- {definition}" for definition in definitions)
+            + "\n\nErrors in both directions and shared words suggest that the definitions of the two classes "
+            "overlap; errors in one direction suggest a bias of the model."
+        )
+        examples = {
+            str(record["Classes"]): pn.Column(
+                *[item for row in rows[:n_examples] for item in self._example(int(row))],
+                sizing_mode="stretch_width",
+            )
+            for _, record, rows in pairs
+        }
+        return title, [intro, _table(table), _behind_button(_tabs(examples), "Show examples")]
+
+    @block
+    def block_counterfactual_robustness(
+        self, title: str = "Robustness", n_top: int = 10, n_examples: int = 5
+    ) -> BlockContent:
+        """Render how few words have to change for the model to change its prediction.
+
+        Reads the counterfactual audit given to the constructor; nothing is computed on the model here.
+
+        Parameters
+        ----------
+        title : str, default="Robustness"
+            Section title.
+        n_top : int, default=10
+            Number of words listed, the ones whose edit changes the most predictions.
+        n_examples : int, default=5
+            Number of examples, the ones edited on the most common words first: a prediction should not
+            hang on a word found in many texts.
+
+        Returns
+        -------
+        pn.Column
+            Section container with the share of changed predictions per class, the most frequent
+            words and the least expected changes, or a note without an audit.
+        """
+        audit = self.counterfactuals
+        if audit is None or audit.empty:
+            return title, [NO_COUNTERFACTUALS]
+        changed = audit[audit["n_edits"] > 0]
+        if changed.empty:
+            return title, [f"*No edit changing the prediction was found on the {len(audit)} audited texts.*"]
+
+        sizes = range(1, int(changed["n_edits"].max()) + 1)
+        groups = {ALL_CLASSES: audit} | {
+            name: audit[audit["label"] == name] for name in self.explanation.label_to_idx if name in set(audit["label"])
+        }
+        shares = pd.DataFrame(
+            [
+                {"Predicted class": name, "Texts": len(group)}
+                | {
+                    f"Changed by {'1 word' if k == 1 else f'up to {k} words'}": (
+                        f"{group['n_edits'].between(1, k).mean():.0%}"
+                    )
+                    for k in sizes
+                }
+                for name, group in groups.items()
+            ]
+        )
+        # In how many audited texts each word occurs: a word changes many predictions only relative to that.
+        containing = self.explanation.word_counts(lowercase=True, sample_indices=audit["sample"].tolist())["n_samples"]
+        edited = changed[["words", "label", "new_label"]].explode("words")
+        edited["change"] = edited["label"] + " → " + edited["new_label"]
+        frequent = (
+            edited.groupby("words")["change"]
+            .agg(**{"Predictions changed": "size", "Most often": lambda change: change.mode().iloc[0]})
+            .sort_values("Predictions changed", ascending=False, kind="stable")
+            .head(n_top)
+        )
+        frequent.insert(1, "Texts with the word", containing.reindex(frequent.index).astype("Int64"))
+        frequent = frequent.rename_axis("Word").reset_index()
+
+        # A word found in many texts carries little meaning of its own: changing a prediction through it is
+        # the least expected. One example per edit, so that a single word does not fill the table.
+        examples = changed.assign(
+            edit=changed["edits"].map(", ".join),
+            common=changed["words"].map(lambda words: containing.reindex(words).fillna(0).min()),
+        )
+        examples = examples.sort_values(["common", "prob"], ascending=False, kind="stable")
+        examples = examples.drop_duplicates("edit").head(n_examples)
+        examples = pd.DataFrame(
+            {
+                "Sample": self.explanation.texts.index[examples["sample"]],
+                "Text": examples["text"].to_numpy(),
+                "Edit": examples["edit"].to_numpy(),
+                "Before": [f"{la} ({p:.2f})" for la, p in zip(examples["label"], examples["prob"], strict=True)],
+                "After": [f"{la} ({p:.2f})" for la, p in zip(examples["new_label"], examples["new_prob"], strict=True)],
+            }
+        )
+        return title, [
+            f"The smallest edit that changes the prediction, searched on {len(audit)} texts. Removing the one word "
+            "that carries the meaning should change a prediction; removing a word unrelated to the class should not.",
+            _table(shares),
+            "**Words that change the most predictions**",
+            _table(frequent),
+            "**Least expected changes**: through the words found in the most texts",
+            _table(examples),
+        ]
 
     @block
     def block_suspicious_words(
@@ -544,7 +906,7 @@ class NlpReportBlocks(BaseReportBlocks):
         table = pd.DataFrame(rows).sort_values("Influence", ascending=False)
         if on_errors.empty:
             table = table.drop(columns="Influence on errors")
-        return title, [pn.pane.DataFrame(table, index=False, sizing_mode="stretch_width")]
+        return title, [_table(table)]
 
     @block
     def block_local_examples(
@@ -552,6 +914,7 @@ class NlpReportBlocks(BaseReportBlocks):
         title: str = "Examples",
         selection: str = "misclassified",
         n: int = 5,
+        show_neighbors: bool = True,
     ) -> BlockContent:
         """Render selected samples with their tokens shaded by contribution to the predicted class.
 
@@ -563,6 +926,8 @@ class NlpReportBlocks(BaseReportBlocks):
             Which samples to show; see :func:`select_rows`.
         n : int, default=5
             Maximum number of samples, per class for ``"prototype"``.
+        show_neighbors : bool, default=True
+            Add the nearest training examples under each sample the neighbour audit covers.
 
         Returns
         -------
@@ -577,4 +942,4 @@ class NlpReportBlocks(BaseReportBlocks):
         rows = select_rows(exp, selection, n)
         if not rows:
             return title, ["*No sample matches this selection.*"]
-        return title, [item for row in rows for item in self._example(row)]
+        return title, [item for row in rows for item in self._example(row, show_neighbors)]

@@ -578,6 +578,8 @@ class NlpExplanation:
         output_file: str | Path,
         yaml_path: str | Path | None = None,
         block_instance: NlpReportBlocks | None = None,
+        counterfactuals: pd.DataFrame | None = None,
+        neighbors: pd.DataFrame | None = None,
     ) -> None:
         """Write an HTML report on this explanation: model, dataset, word importance, performance, examples.
 
@@ -593,10 +595,19 @@ class NlpExplanation:
             ``shapash.report.export_report_yml(ReportTemplate.DEFAULT_NLP)`` copies for editing.
         block_instance : NlpReportBlocks, optional
             Block runtime to render with, e.g. a subclass adding ``block_<type>`` methods. Defaults
-            to ``NlpReportBlocks(self)``.
+            to an ``NlpReportBlocks`` built from this explanation and the two audits below.
+        counterfactuals : pandas.DataFrame, optional
+            Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.counterfactual_audit` on this
+            explanation, for the robustness block.
+        neighbors : pandas.DataFrame, optional
+            Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.neighbor_audit` on this
+            explanation, for the training examples nearest to the errors and to other shown samples.
 
         Raises
         ------
+        ValueError
+            If an audit was computed on other texts, or is given along with ``block_instance``, which
+            carries its own.
         ImportError
             If the ``report`` extra is not installed.
 
@@ -615,7 +626,12 @@ class NlpExplanation:
             if yaml_path is not None
             else Path(__file__).resolve().parent.parent / "report" / "assets" / str(ReportTemplate.DEFAULT_NLP)
         )
-        runtime = block_instance if block_instance is not None else NlpReportBlocks(self)
+        if block_instance is None:
+            runtime = NlpReportBlocks(self, counterfactuals=counterfactuals, neighbors=neighbors)
+        elif counterfactuals is None and neighbors is None:
+            runtime = block_instance
+        else:
+            raise ValueError("Pass counterfactuals and neighbors to the block_instance constructor instead.")
         generate_report(runtime=runtime, config_file=config_file, output_file=str(output_file))
 
     def resolve_lowercase(self, lowercase: bool | None = None) -> bool:

@@ -2,7 +2,8 @@
 # Smart report configuration for text classification (NlpExplanation.generate_report).
 # This file is a template: edit titles, texts, and block parameters for your project.
 # You can reorder sections/blocks, remove blocks, or add new ones supported by NlpReportBlocks.
-# Blocks that need ground truth show a note when explain() was called without y_true.
+# Blocks that need ground truth show a note when explain() was called without labels (`y`).
+# Robustness and nearest training examples need the audits given to generate_report().
 
 sections:
   # - type: header
@@ -82,11 +83,24 @@ sections:
           title: "Word profiles"
           n_words: 10
 
-  # Confusion matrix, then the words and examples behind its most frequent errors.
+  # Confusion matrix, then the words and examples behind its most frequent errors, with their
+  # nearest training examples when generate_report() received `neighbors`.
   - type: error_analysis
     params:
       title: "Error analysis"
       n_cells: 5
+
+  # Pairs of classes with many borderline or confused texts, and the words pushing toward both.
+  - type: class_overlap
+    params:
+      title: "Class overlap"
+      n_pairs: 5
+      margin: 0.5
+
+  # How few words change a prediction. Needs `counterfactuals` in generate_report().
+  - type: counterfactual_robustness
+    params:
+      title: "Robustness"
 
   # Influential words that are frequent, non-alphabetic, or much more influential on errors.
   - type: suspicious_words
@@ -103,6 +117,7 @@ sections:
           title: "Class prototypes"
           selection: prototype
           n: 1
+          show_neighbors: false
 
       - type: local_examples
         params:

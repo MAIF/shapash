@@ -18,8 +18,11 @@ It uses the GPU if there is one, otherwise the CPU.
 ## Report
 
 `--report PATH` writes the HTML report of the explanation instead of serving the webapp: the same
-model, data, labels and cache, without the embeddings, projection and Similar Examples corpus. It
-also needs the `[report]` extra.
+model, data, labels and cache, without the projection. It also needs the `[report]` extra.
+
+Two parts of the report run the model first: the robustness audit (`--n-counterfactuals`, 100 texts by
+default, a minute or two on CPU) and the training examples nearest to each text (`--n-reference`). Set
+either to 0 to skip it.
 
 ```bash
 pip install "shapash[nlp,report]"

@@ -74,6 +74,8 @@ class ServeConfig:
     recompute: bool = False
     # Write an HTML report of the explanation here and exit, instead of serving the webapp.
     report: Path | None = None
+    # Texts of the report's robustness audit; 0 skips it.
+    n_counterfactuals: int = 100
 
     def __post_init__(self) -> None:
         """Expand ``~`` in ``dataset_path``: a REPL-built config bypasses the shell's expansion."""
@@ -235,6 +237,12 @@ def parse_args(argv: list[str] | None = None) -> ServeConfig:
         metavar="PATH",
         help="Write an HTML report of the explanation to PATH and exit instead of serving the webapp "
         "(needs the [report] extra).",
+    )
+    parser.add_argument(
+        "--n-counterfactuals",
+        type=int,
+        default=defaults.n_counterfactuals,
+        help="Texts the report's robustness audit runs on (0 skips it). Only used with --report.",
     )
     args = parser.parse_args(argv)
     args.label_names = [name.strip() for name in args.label_names.split(",")] if args.label_names else None
@@ -462,8 +470,7 @@ def main() -> None:
     xpl = NlpExplainer(model, label_names=model.label_names, backend=build_backend(config))
 
     # Embeds the reference corpus now (cached), rather than on the first "Similar Examples" click.
-    # A report has no Similar Examples panel, so it skips the corpus.
-    reference_corpus = load_reference_corpus(config) if config.report is None else None
+    reference_corpus = load_reference_corpus(config)
     reference_texts, reference_labels = reference_corpus if reference_corpus is not None else (None, None)
     xpl.fit(reference_texts, y=reference_labels, cache_dir=dataset_dir / "similar")
 
@@ -481,7 +488,13 @@ def main() -> None:
     explanation = xpl.explain(sentences, y=y_true, cache_dir=explain_dir, recompute=config.recompute)
 
     if config.report is not None:
-        explanation.generate_report(config.report)
+        counterfactuals = neighbors = None
+        if config.n_counterfactuals > 0:
+            logger.info("Searching counterfactuals on %d texts", min(config.n_counterfactuals, len(sentences)))
+            counterfactuals = xpl.counterfactual_audit(explanation, n=config.n_counterfactuals)
+        if xpl.can_find_similar():
+            neighbors = xpl.neighbor_audit(explanation)
+        explanation.generate_report(config.report, counterfactuals=counterfactuals, neighbors=neighbors)
         logger.info("Report written to %s", config.report.resolve())
         return
 

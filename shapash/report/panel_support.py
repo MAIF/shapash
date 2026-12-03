@@ -119,7 +119,7 @@ def _auto_style_viewable(viewable: Any, method_name: str | None = None) -> Any:
     if isinstance(viewable, pn.pane.Plotly):
         return viewable
 
-    if isinstance(viewable, pn.widgets.Select):
+    if isinstance(viewable, (pn.widgets.Select, pn.widgets.Toggle)):
         return viewable
 
     tabulator_type = getattr(pn.widgets, "Tabulator", None)
@@ -166,7 +166,7 @@ def _auto_style_viewable(viewable: Any, method_name: str | None = None) -> Any:
         return viewable
 
     method_info = f" in '{method_name}'" if method_name else ""
-    allowed_types = "Markdown, HTML, DataFrame, Plotly, Select, Tabulator, Spacer, ParamFunction, ParamMethod, Row, Column, Tabs, GridBox"
+    allowed_types = "Markdown, HTML, DataFrame, Plotly, Select, Toggle, Tabulator, Spacer, ParamFunction, ParamMethod, Row, Column, Tabs, GridBox"
     raise TypeError(
         f"Unsupported Panel object type returned{method_info}: {type(viewable).__name__}. "
         f"Allowed Panel return types: {allowed_types}."
