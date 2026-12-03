@@ -59,8 +59,8 @@ sections:
               name: "F1 (macro)"
               params: {average: macro, zero_division: 0}
 
-      # Top-class probability, split into correct and wrong predictions.
-      - type: confidence_distribution
+      # Calibration, and errors found by checking the least confident predictions.
+      - type: prediction_confidence
         params:
           title: "Prediction confidence"
 
@@ -103,7 +103,6 @@ sections:
           title: "Class prototypes"
           selection: prototype
           n: 1
-          show_waterfall: false
 
       - type: local_examples
         params:
@@ -116,7 +115,6 @@ sections:
           title: "Least confident predictions"
           selection: uncertain
           n: 5
-          show_waterfall: false
 
   - type: callout
     params:

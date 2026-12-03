@@ -16,9 +16,7 @@ from shapash.report.nlp_blocks import NO_GROUND_TRUTH, NO_PROBABILITIES, NlpRepo
 LABELS = ["neg", "neu", "pos"]
 
 
-def _explanation(
-    n_classes: int = 3, with_true: bool = True, with_prob: bool = True, is_additive: bool = True
-) -> NlpExplanation:
+def _explanation(n_classes: int = 3, with_true: bool = True, with_prob: bool = True) -> NlpExplanation:
     """Six samples; rows 1 and 4 are misclassified, row 4 with the higher confidence."""
     labels = LABELS[-n_classes:] if n_classes > 1 else ["neg", "pos"]
     texts = pd.Series(
@@ -44,8 +42,8 @@ def _explanation(
         y_true=y_true if with_true else None,
         label_names=labels if n_classes > 1 else None,
         folds_case=True,
-        backend_name="nlp_shap" if is_additive else "nlp_lime",
-        is_additive=is_additive,
+        backend_name="nlp_shap",
+        is_additive=True,
         reference_kind="distribution",
         output_space="probability",
         model_id="org/model",
@@ -142,7 +140,7 @@ class TestBlocks:
         column = runtime.block_word_importance()
         assert column.select(pn.Tabs) == []
         assert len(_figures(column)) == 1
-        assert len(_figures(runtime.block_local_examples(selection="first", n=1))) == 1
+        assert "Sample s0" in _markdown(runtime.block_local_examples(selection="first", n=1))
 
     def test_word_profiles(self):
         column = NlpReportBlocks(_explanation()).block_word_profiles(min_occurrences=2)
@@ -153,10 +151,17 @@ class TestBlocks:
         column = NlpReportBlocks(_explanation()).block_word_profiles(min_occurrences=10)
         assert "No word occurs at least 10 times" in _markdown(column)
 
-    def test_confidence_distribution(self):
-        column = NlpReportBlocks(_explanation()).block_confidence_distribution()
+    def test_prediction_confidence(self):
+        column = NlpReportBlocks(_explanation()).block_prediction_confidence()
+        assert [fig.layout.title.text for fig in _figures(column)] == ["Calibration", "Errors found by checking"]
+
+    def test_prediction_confidence_follows_what_the_explanation_holds(self):
+        column = NlpReportBlocks(_explanation(with_prob=False)).block_prediction_confidence()
+        assert NO_PROBABILITIES in _markdown(column)
+        exp = _explanation()
+        column = NlpReportBlocks(replace(exp, y_true=exp.y_pred.copy())).block_prediction_confidence()
+        assert "No misclassified sample" in _markdown(column)
         assert len(_figures(column)) == 1
-        assert NO_PROBABILITIES in _markdown(NlpReportBlocks(_explanation(with_prob=False)).block_confidence_distribution())
 
     def test_error_analysis_has_a_tab_per_error_cell(self):
         column = NlpReportBlocks(_explanation()).block_error_analysis(n_examples=1)
@@ -207,7 +212,13 @@ class TestBlocks:
 
     @pytest.mark.parametrize(
         "method",
-        ["block_confusion_matrix", "block_performance_metrics", "block_local_examples", "block_error_analysis"],
+        [
+            "block_confusion_matrix",
+            "block_performance_metrics",
+            "block_prediction_confidence",
+            "block_local_examples",
+            "block_error_analysis",
+        ],
     )
     def test_ground_truth_blocks_show_a_note_without_it(self, method):
         column = getattr(NlpReportBlocks(_explanation(with_true=False)), method)()
@@ -220,12 +231,7 @@ class TestBlocks:
         assert text.index("Sample s4") < text.index("Sample s1")
         assert "(0.95), true **pos**" in text
         assert len(column.select(pn.pane.HTML)) >= 2
-        assert len(_figures(column)) == 2
-
-    def test_local_examples_skips_waterfall_for_non_additive_method(self):
-        column = NlpReportBlocks(_explanation(is_additive=False)).block_local_examples(n=5)
         assert _figures(column) == []
-        assert "Sample s4" in _markdown(column)
 
     def test_local_examples_without_probabilities(self):
         column = NlpReportBlocks(_explanation(with_prob=False)).block_local_examples(selection="uncertain")

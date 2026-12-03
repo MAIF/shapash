@@ -10,6 +10,7 @@ import panel as pn
 
 from shapash.explainer.nlp_comparison import predicted_label_idx
 from shapash.explainer.nlp_explanation import aggregate_word_contributions
+from shapash.plots.plot_evaluation_metrics import plot_calibration, plot_errors_found
 from shapash.plots.plot_univariate import plot_distribution
 from shapash.report.blocks import BaseReportBlocks, BlockContent, _title_below, block
 from shapash.report.common import VarType
@@ -129,23 +130,16 @@ class NlpReportBlocks(BaseReportBlocks):
             self.y_test = [str(v) for v in explanation.y_true.tolist()]
 
     # ── helpers ─────────────────────────────────────────────────────────────────────────
-    def _example(self, row: int, show_waterfall: bool) -> list[Any]:
-        """One sample: its labels, its tokens shaded toward the predicted class, optionally a waterfall."""
+    def _example(self, row: int) -> list[Any]:
+        """One sample: its labels, its tokens shaded toward the predicted class."""
         exp = self.explanation
-        label_idx = predicted_label_idx(exp, row)
         summary = f"**Sample {exp.texts.index[row]}**: predicted **{exp.y_pred.iloc[row]}**"
         if exp.y_prob is not None:
             summary += f" ({exp.y_prob.iloc[row].max():.2f})"
         if exp.y_true is not None:
             summary += f", true **{exp.y_true.iloc[row]}**"
-        items: list[Any] = [
-            summary,
-            pn.pane.HTML(dash_component_to_html(exp.plot.sentence(row=row, label_idx=label_idx))),
-        ]
-        # A waterfall's running total only means something for additive contributions.
-        if show_waterfall and exp.is_additive:
-            items.append(exp.plot.waterfall(row=row, label_idx=label_idx))
-        return items
+        sentence = exp.plot.sentence(row=row, label_idx=predicted_label_idx(exp, row))
+        return [summary, pn.pane.HTML(dash_component_to_html(sentence))]
 
     # ── blocks ──────────────────────────────────────────────────────────────────────────
     @block
@@ -264,50 +258,40 @@ class NlpReportBlocks(BaseReportBlocks):
         return super().block_performance_metrics(title=title, color=color, metrics=metrics)
 
     @block
-    def block_confidence_distribution(
-        self, title: str = "Prediction confidence", width: int = 700, height: int = 500
-    ) -> BlockContent:
-        """Render the top-class probability, split into correct and wrong predictions when ground truth is known.
+    def block_prediction_confidence(self, title: str = "Prediction confidence") -> BlockContent:
+        """Render how far the top-class probability can be trusted.
 
-        Tells whether errors are made with low confidence, where a threshold could route them to a
-        human, or with high confidence, where it could not.
+        Side by side: the calibration curve, and the errors found by checking the least confident
+        predictions by hand.
 
         Parameters
         ----------
         title : str, default="Prediction confidence"
             Section title.
-        width, height : int, default=700, 500
-            Plot size in pixels.
 
         Returns
         -------
         pn.Column
-            Section container with the confidence distribution plot.
+            Section container with the two curves, or a note without probabilities or ground truth.
         """
-        confidence = _confidence(self.explanation)
+        confidence, correct = _confidence(self.explanation), _is_correct(self.explanation)
         if confidence is None:
             return title, [NO_PROBABILITIES]
-        df = pd.DataFrame({"Confidence": confidence})
-        hue = None
-        dataset_colors = self.style_dict["report_feature_distribution"]
-        correct = _is_correct(self.explanation)
-        if correct is not None:
-            hue = "Prediction"
-            df[hue] = np.where(correct, "correct", "wrong")
-        fig = plot_distribution(
-            df_all=df,
-            col="Confidence",
-            hue=hue,
-            colors_dict=self.style_dict,
-            hue_colors={"correct": dataset_colors["train"], "wrong": dataset_colors["test"]},
-            cat_num_threshold=0,
-            width=width,
-            height=height,
+        if correct is None:
+            return title, [NO_GROUND_TRUTH]
+        calibration = plot_calibration(confidence, correct, self.style_dict)
+        calibration_note = (
+            "- **Calibration**: when the model is 80% confident, is it right 80% of the time? Below the diagonal it is "
+            "overconfident, above it underconfident. Larger points hold more texts."
         )
-        if fig is None:
-            return title, ["*Too few samples to draw a distribution.*"]
-        _title_below(fig)
-        return title, [fig]
+        if correct.all():
+            return title, [calibration_note, calibration, "*No misclassified sample.*"]
+        return title, [
+            calibration_note
+            + "\n- **Errors found by checking**: if someone checks the predictions by hand, starting with those the "
+            "model is least sure about, how many of the errors do they find?",
+            (calibration, plot_errors_found(confidence, correct, self.style_dict)),
+        ]
 
     @block
     def block_word_importance(self, title: str = "Word importance", n_top: int = 20, **kwargs: Any) -> BlockContent:
@@ -457,7 +441,7 @@ class NlpReportBlocks(BaseReportBlocks):
             )
             if confidence is not None:
                 rows = rows[np.argsort(-confidence[rows], kind="stable")]
-            examples = [item for row in rows[:n_examples] for item in self._example(int(row), show_waterfall=False)]
+            examples = [item for row in rows[:n_examples] for item in self._example(int(row))]
             caveat = " Few samples: interpret with caution." if len(rows) < 5 else ""
             panels[f"{names[t]} → {names[p]} ({len(rows)})"] = pn.Column(
                 f"**{len(rows)} sample(s)** labelled *{names[t]}* and predicted *{names[p]}*.{caveat}",
@@ -568,7 +552,6 @@ class NlpReportBlocks(BaseReportBlocks):
         title: str = "Examples",
         selection: str = "misclassified",
         n: int = 5,
-        show_waterfall: bool = True,
     ) -> BlockContent:
         """Render selected samples with their tokens shaded by contribution to the predicted class.
 
@@ -580,9 +563,6 @@ class NlpReportBlocks(BaseReportBlocks):
             Which samples to show; see :func:`select_rows`.
         n : int, default=5
             Maximum number of samples, per class for ``"prototype"``.
-        show_waterfall : bool, default=True
-            Add a waterfall under each sample. Skipped for a non-additive method, whose
-            contributions do not sum to the prediction.
 
         Returns
         -------
@@ -597,4 +577,4 @@ class NlpReportBlocks(BaseReportBlocks):
         rows = select_rows(exp, selection, n)
         if not rows:
             return title, ["*No sample matches this selection.*"]
-        return title, [item for row in rows for item in self._example(row, show_waterfall)]
+        return title, [item for row in rows for item in self._example(row)]
