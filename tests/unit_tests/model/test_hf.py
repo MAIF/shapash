@@ -59,6 +59,13 @@ class TestHFPipelineModelLabelOrder(unittest.TestCase):
         self.assertEqual(model.label_names, ["positive", "negative"])
         self.assertEqual(list(probs[0]), [0.9, 0.1])
 
+    def test_every_class_score_is_requested_without_changing_the_callers_pipeline(self):
+        pipeline = FakePipeline(_rows([("positive", 0.9), ("negative", 0.1)]))
+        pipeline._postprocess_params = {"function_to_apply": "softmax"}
+        params = HFPipelineModel(pipeline).shap_callable._postprocess_params
+        self.assertEqual(params, {"function_to_apply": "softmax", "top_k": None, "_legacy": False})
+        self.assertEqual(pipeline._postprocess_params, {"function_to_apply": "softmax"})
+
     def test_order_and_label_names_stay_in_sync_after_predict(self):
         pipeline = FakePipeline(_rows([("negative", 0.1), ("positive", 0.9)]))
         model = HFPipelineModel(pipeline, label_names=["positive", "negative"])

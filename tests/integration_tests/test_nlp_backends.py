@@ -80,6 +80,17 @@ def test_explainer_records_logit_space_and_keys_it_apart(model, tmp_path):
     assert probability.explain(_SPACE_TEXTS, cache_dir=tmp_path).output_space == "probability"
 
 
+def test_shap_explains_every_class_of_a_default_pipeline(model):
+    """A pipeline returns its top class only unless told otherwise; the other classes are not 0."""
+    pipe = transformers.pipeline("text-classification", model=model.classifier, tokenizer=model.tokenizer, device=-1)
+    xpl = NlpExplainer(pipe, backend=NlpShapBackend(explainer_compute_args=_SHAP_FAST))
+    explanation = xpl.explain(_SPACE_TEXTS)
+    for i, text in enumerate(_SPACE_TEXTS):
+        total = explanation.base_values[i] + explanation.values[i].sum(axis=0)
+        np.testing.assert_allclose(total, model.predict([text])[0], atol=1e-4)
+    assert len(pipe(_SPACE_TEXTS[0])) == 1  # the caller's pipeline still returns its top class only
+
+
 # ---------------------------------------------------------------------------
 # Captum LIG
 # ---------------------------------------------------------------------------

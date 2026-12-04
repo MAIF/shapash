@@ -20,6 +20,7 @@ not concrete classes.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from pathlib import Path
@@ -205,8 +206,8 @@ class HFPipelineModel(TextModel, SupportsTokenization):
     Parameters
     ----------
     pipeline : transformers.Pipeline
-        A ``text-classification`` pipeline. ``top_k=None`` is requested at call time so all class
-        scores are returned.
+        A ``text-classification`` pipeline, whatever its ``top_k``: a copy returning every class score
+        is used, and the caller's pipeline is left as it is.
     label_names : list[str] or None
         Class names in output-column order. When ``None``, inferred from the pipeline's first
         prediction (the labels it emits). When given, validated against those labels on the first
@@ -215,7 +216,14 @@ class HFPipelineModel(TextModel, SupportsTokenization):
 
     def __init__(self, pipeline: Any, label_names: list[str] | None = None) -> None:
         super().__init__(label_names=label_names)
-        self.pipeline = pipeline
+        # A pipeline returns its top class only by default, and SHAP, which calls it directly, would read
+        # the missing scores as 0. The copy is shallow: the model itself is shared.
+        self.pipeline = copy.copy(pipeline)
+        self.pipeline._postprocess_params = {
+            **getattr(pipeline, "_postprocess_params", {}),
+            "top_k": None,
+            "_legacy": False,
+        }
         self.tokenizer = getattr(pipeline, "tokenizer", None)
         self._order: list[str] | None = None
 
