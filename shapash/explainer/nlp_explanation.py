@@ -586,6 +586,10 @@ class NlpExplanation:
         Needs no model, so it also works on an explanation reloaded with :meth:`load`. Blocks that
         need ground truth show a note instead when ``y_true`` was not given to ``explain()``.
 
+        Nothing is drawn at random: the same explanation and audits give the same content. Upstream,
+        ``counterfactual_audit`` draws its texts with a fixed ``seed``, but ``NlpLimeBackend`` samples
+        perturbations, so its explanations only repeat with ``explainer_args={"random_state": 0}``.
+
         Parameters
         ----------
         output_file : str or Path

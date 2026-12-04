@@ -17,6 +17,8 @@ from shapash.report.nlp_blocks import (
     NO_NEIGHBORS,
     NO_PROBABILITIES,
     NlpReportBlocks,
+    _escape,
+    _excerpt,
     select_rows,
 )
 
@@ -165,7 +167,7 @@ class TestBlocks:
     def test_model_analysis(self):
         text = _markdown(NlpReportBlocks(_explanation()).block_model_analysis())
         assert "org/model" in text
-        assert "nlp_shap" in text
+        assert r"nlp\_shap" in text
         assert "neg, neu, pos" in text
 
     def test_dataset_analysis(self):
@@ -232,12 +234,28 @@ class TestBlocks:
         assert len(_figures(column)) == 1
 
     def test_suspicious_words(self):
-        column = NlpReportBlocks(_explanation()).block_suspicious_words(min_share=0.4, min_error_occurrences=1)
+        column = NlpReportBlocks(_explanation()).block_suspicious_words(min_share=0.4, min_error_texts=1)
         table = column.select(pn.pane.DataFrame)[0].object.set_index("Word")
         assert table.loc["good", "Why it is listed"] == "frequent (50% of texts)"
         assert "non-alphabetic" in table.loc["10", "Why it is listed"]
         assert "error-enriched (only on errors)" in table.loc["plot", "Why it is listed"]
         assert table.loc["good", "Pushes toward"] in LABELS
+
+    def test_word_repeated_in_one_error_is_not_error_enriched(self):
+        exp = _explanation()
+        tokens = [["plot"] * 3 if i == 1 else t for i, t in enumerate(exp.token_strings)]
+        values = [np.ones((3, 3)) if i == 1 else v for i, v in enumerate(exp.values)]
+        runtime = NlpReportBlocks(replace(exp, token_strings=tokens, values=values))
+        column = runtime.block_suspicious_words(min_share=0.1, min_error_texts=2)
+        why = _tables(column)[0].set_index("Word")["Why it is listed"]
+        assert why["plot"] == "frequent (17% of texts)"
+
+    def test_apostrophes_and_hyphens_are_part_of_a_word(self):
+        exp = _explanation(with_true=False)
+        tokens = [["don't", "well-known", "nul!"]] + exp.token_strings[1:]
+        values = [np.full((3, 3), 5.0)] + exp.values[1:]
+        column = NlpReportBlocks(replace(exp, token_strings=tokens, values=values)).block_suspicious_words(min_share=1)
+        assert {"nul!"} == {"don't", "well-known", "nul!"} & set(_tables(column)[0]["Word"])
 
     def test_suspicious_words_without_ground_truth(self):
         column = NlpReportBlocks(_explanation(with_true=False)).block_suspicious_words(min_share=0.4)
@@ -422,6 +440,100 @@ class TestAudits:
             NlpReportBlocks(exp, **{name: audit.assign(text="other")})
         with pytest.raises(ValueError, match=name):
             NlpReportBlocks(exp, **{name: audit.assign(sample=99)})
+
+
+class TestAnyExplanation:
+    """What another dataset or model brings: labels, languages and sizes unlike the demo's."""
+
+    def _many_classes(self, n: int = 30) -> NlpExplanation:
+        """``n`` classes with one text each, class ``i`` predicted as ``i + 1`` for the first three."""
+        names = [f"c{i:02d}" for i in range(n)]
+        texts = pd.Series([f"word{i}" + " shared" * (1 + i % 2) for i in range(n)])
+        prob = pd.DataFrame(np.eye(n)[[1, 2, 3, *range(3, n)]], columns=names)
+        return NlpExplanation(
+            texts=texts,
+            token_strings=[t.split() for t in texts],
+            values=[np.random.default_rng(i).normal(size=(2 + i % 2, n)) for i in range(n)],
+            base_values=np.zeros((n, n)),
+            y_pred=prob.idxmax(axis=1),
+            y_prob=prob,
+            y_true=pd.Series(names),
+            label_names=names,
+            folds_case=True,
+            backend_name="nlp_shap",
+            is_additive=True,
+            reference_kind="point",
+            output_space="probability",
+        )
+
+    def test_missing_labels_are_neither_right_nor_wrong(self):
+        exp = _explanation()
+        exp = replace(exp, y_true=exp.y_true.where(exp.texts.index != "s4"))
+        runtime = NlpReportBlocks(exp)
+        assert len(runtime.y_test) == len(runtime.y_pred) == 5
+        assert select_rows(exp, "misclassified", 5) == [1]
+        assert len(_figures(runtime.block_label_distribution())[0].data) == 2
+        assert "nan" not in _markdown(runtime.block_local_examples(selection="first", n=6))
+        assert "5 texts checked" in str(_figures(runtime.block_prediction_confidence())[1].data[0].hovertext)
+        assert NlpReportBlocks(replace(exp, y_true=exp.y_true.where([False] * 6))).y_test is None
+
+    def test_errors_on_unknown_labels_only_are_still_errors(self):
+        exp = _explanation()
+        exp = replace(exp, y_true=exp.y_pred.where(exp.texts.index != "s4", "other"))
+        text = _markdown(NlpReportBlocks(exp).block_error_analysis())
+        assert "Every error is on a label the model does not have" in text
+        assert "No misclassified sample" not in text
+
+    def test_many_classes_are_capped(self):
+        exp = self._many_classes()
+        runtime = NlpReportBlocks(exp)
+        column = runtime.block_word_importance(max_classes=5)
+        # c03 is predicted twice and labelled once; ties keep the model's order.
+        assert column.select(pn.Tabs)[0]._names == ["All classes", "c01", "c02", "c03", "c04", "c05"]
+        assert "Showing the 5 classes with the most texts, of 30" in _markdown(column)
+        matrix = _figures(runtime.block_confusion_matrix(max_classes=4))[0]
+        assert list(matrix.data[0].x) == ["c00", "c01", "c02", "c03"]
+        recall = _figures(runtime.block_confusion_matrix(max_classes=4, normalize="true"))[0]
+        assert len(recall.data[0].x) == 30  # over four columns only, it would be too high
+        profile = _figures(runtime.block_word_profiles(min_occurrences=1, n_words=1, max_classes=3))[0]
+        assert len(profile.data[0].y) == 3
+        information = _markdown(runtime.block_model_analysis(max_classes=2))
+        assert "**Number of classes**: 30" in information
+        assert "**Classes**: c00, c01…" in information
+        assert select_rows(exp, "prototype", 1, max_classes=4) == [3, 4]
+        assert len(_figures(runtime.block_label_distribution(max_classes=4))[0].data[0].y) == 5
+
+    def test_default_template_on_many_classes(self, tmp_path, caplog):
+        self._many_classes().generate_report(tmp_path / "report.html")
+        assert caplog.records == []
+
+    def test_class_names_are_shown_literally(self):
+        exp = _explanation()
+        exp = replace(exp, label_names=["__a__", "b*c*", "<i>"], y_pred=exp.y_pred.map({"pos": "__a__", "neg": "<i>"}))
+        text = _markdown(NlpReportBlocks(replace(exp, y_true=None)).block_local_examples(selection="first", n=1))
+        assert r"predicted **\_\_a\_\_**" in text
+        assert _escape("<i>") == r"\<i\>"
+
+    def test_excerpt_is_centred_on_the_edited_word(self):
+        text = "a " * 400 + "Target" + " b" * 400
+        excerpt = _excerpt(text, "target")
+        assert "Target" in excerpt
+        assert excerpt.startswith("…") and excerpt.endswith("…")
+        assert len(excerpt) <= 302
+        assert _excerpt("short", "absent") == "short"
+
+    def test_two_reports_hold_the_same_content(self):
+        def content() -> str:
+            exp = _explanation()
+            runtime = NlpReportBlocks(exp, counterfactuals=_counterfactuals(exp), neighbors=_neighbors(exp))
+            parts = []
+            for name in ("word_importance", "word_profiles", "error_analysis", "class_overlap", "suspicious_words"):
+                column = getattr(runtime, f"block_{name}")()
+                parts += [_markdown(column), *(t.to_json() for t in _tables(column))]
+                parts += [figure.to_json() for figure in _figures(column)]
+            return "\n".join(parts)
+
+        assert content() == content()
 
 
 class TestBaseReportBlocks:

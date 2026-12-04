@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +13,7 @@ import panel as pn
 
 from shapash.explainer.nlp_comparison import predicted_label_idx
 from shapash.explainer.nlp_explanation import aggregate_word_contributions
+from shapash.plots.plot_confusion_matrix import plot_confusion_matrix
 from shapash.plots.plot_evaluation_metrics import plot_calibration, plot_errors_found
 from shapash.plots.plot_univariate import plot_distribution
 from shapash.report.blocks import BaseReportBlocks, BlockContent, _title_below, block
@@ -38,6 +41,39 @@ NO_NEIGHBORS = (
 SELECTIONS = ("misclassified", "confident", "uncertain", "prototype", "first")
 ALL_CLASSES = "All classes"
 BOTH_NEARBY = "Both labels nearby"
+# Characters a table shows of one text: reviews and articles would otherwise fill the page.
+_EXCERPT_WIDTH = 300
+
+
+def _escape(value: Any) -> str:
+    """``value`` as literal text in markdown: class names such as ``__label__1`` are not formatting."""
+    return re.sub(r"([\\`*_\[\]<>~&])", r"\\\1", str(value))
+
+
+def _excerpt(text: str, word: str = "") -> str:
+    """At most ``_EXCERPT_WIDTH`` characters of ``text``, around the first occurrence of ``word``."""
+    if len(text) <= _EXCERPT_WIDTH:
+        return text
+    start = max(0, text.lower().find(word.lower()) - _EXCERPT_WIDTH // 2)
+    end = start + _EXCERPT_WIDTH
+    return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
+
+
+def _main_classes(explanation: NlpExplanation, max_classes: int) -> list[str]:
+    """The ``max_classes`` classes with the most texts, predicted or labelled, in the model's order."""
+    names = list(explanation.label_to_idx)
+    if len(names) <= max_classes:
+        return names
+    labels = explanation.y_pred.astype(str).tolist()
+    if explanation.y_true is not None:
+        labels += explanation.y_true.astype(str).tolist()
+    counts = pd.Series(labels).value_counts().reindex(names, fill_value=0).to_numpy()
+    return [names[i] for i in sorted(np.argsort(-counts, kind="stable")[:max_classes])]
+
+
+def _shown_classes_note(n_shown: int, n_classes: int, which: str = "with the most texts") -> list[str]:
+    """A note when only some of the classes are shown, else nothing."""
+    return [f"*Showing the {n_shown} classes {which}, of {n_classes}.*"] if n_shown < n_classes else []
 
 
 def _confidence(explanation: NlpExplanation) -> np.ndarray | None:
@@ -45,14 +81,18 @@ def _confidence(explanation: NlpExplanation) -> np.ndarray | None:
     return None if explanation.y_prob is None else explanation.y_prob.max(axis=1).to_numpy()
 
 
-def _is_correct(explanation: NlpExplanation) -> np.ndarray | None:
-    """Whether each prediction matches the ground truth (labels compared as strings), or ``None``."""
+def _outcomes(explanation: NlpExplanation) -> tuple[np.ndarray, np.ndarray] | None:
+    """Which predictions are right and which are wrong (labels compared as strings), or ``None``.
+
+    Two masks rather than one: a text whose true label is missing is neither.
+    """
     if explanation.y_true is None:
         return None
-    return explanation.y_true.astype(str).to_numpy() == explanation.y_pred.astype(str).to_numpy()
+    correct = explanation.y_true.astype(str).to_numpy() == explanation.y_pred.astype(str).to_numpy()
+    return correct, explanation.y_true.notna().to_numpy() & ~correct
 
 
-def select_rows(explanation: NlpExplanation, selection: str, n: int) -> list[int]:
+def select_rows(explanation: NlpExplanation, selection: str, n: int, max_classes: int | None = None) -> list[int]:
     """Positions of the samples a report shows for ``selection``.
 
     Parameters
@@ -67,6 +107,8 @@ def select_rows(explanation: NlpExplanation, selection: str, n: int) -> list[int
         ``"first"``: the first samples.
     n : int
         Maximum number of positions returned, per class for ``"prototype"``.
+    max_classes : int, optional
+        For ``"prototype"``, keep only the classes with the most texts. All of them by default.
 
     Returns
     -------
@@ -85,11 +127,11 @@ def select_rows(explanation: NlpExplanation, selection: str, n: int) -> list[int
         return rows[:n].tolist()
 
     confidence = _confidence(explanation)
-    correct = _is_correct(explanation)
+    outcomes = _outcomes(explanation)
     if selection == "misclassified":
-        if correct is None:
+        if outcomes is None:
             raise ValueError("selection='misclassified' needs ground truth (y_true).")
-        rows = rows[~correct]
+        rows = rows[outcomes[1]]
         if confidence is not None:
             rows = rows[np.argsort(-confidence[rows], kind="stable")]
         return rows[:n].tolist()
@@ -97,10 +139,11 @@ def select_rows(explanation: NlpExplanation, selection: str, n: int) -> list[int
     if confidence is None:
         raise ValueError(f"selection={selection!r} needs predicted probabilities (y_prob).")
     if selection == "prototype":
-        candidates = rows if correct is None else rows[correct]
+        candidates = rows if outcomes is None else rows[outcomes[0]]
         ranked = candidates[np.argsort(-confidence[candidates], kind="stable")]
         predicted = explanation.y_pred.astype(str).to_numpy()[ranked]
-        return [int(row) for label in explanation.label_to_idx for row in ranked[predicted == label][:n]]
+        labels = _main_classes(explanation, max_classes or explanation.n_classes)
+        return [int(row) for label in labels for row in ranked[predicted == label][:n]]
     order = np.argsort(confidence if selection == "uncertain" else -confidence, kind="stable")
     return order[:n].tolist()
 
@@ -185,16 +228,36 @@ class NlpReportBlocks(BaseReportBlocks):
         super().__init__()
         _check_audit(explanation, counterfactuals, "counterfactuals")
         _check_audit(explanation, neighbors, "neighbors")
+        if explanation.y_true is not None and explanation.y_true.isna().all():
+            explanation = replace(explanation, y_true=None)
         self.explanation = explanation
         self.counterfactuals = counterfactuals
         self.neighbors = neighbors
         self.style_dict = define_style(resolve_colors(palette_name))
-        # String forms, the same matching confusion_matrix() uses between labels and class names.
-        self.y_pred = [str(v) for v in explanation.y_pred.tolist()]
+        # What performance_metrics compares: string forms, the same matching confusion_matrix() uses, on
+        # the labelled texts only.
+        labelled = slice(None) if explanation.y_true is None else explanation.y_true.notna()
+        self.y_pred = explanation.y_pred[labelled].astype(str).tolist()
         if explanation.y_true is not None:
-            self.y_test = [str(v) for v in explanation.y_true.tolist()]
+            self.y_test = explanation.y_true[labelled].astype(str).tolist()
 
     # ── helpers ─────────────────────────────────────────────────────────────────────────
+    def _names(self) -> list[str]:
+        """Class names in the model's order."""
+        return list(self.explanation.label_to_idx)
+
+    def _confusion(self, normalize: str | None, max_classes: int) -> list[Any]:
+        """The confusion matrix, limited to the classes with the most errors when there are many."""
+        cm = self.explanation.confusion_matrix()
+        if normalize:
+            max_classes = len(cm)  # a recall over some of the columns only would be too high
+        errors = cm.sum(axis=0) + cm.sum(axis=1) - 2 * np.diag(cm)
+        shown = np.sort(np.argsort(-errors, kind="stable")[:max_classes])
+        labels = [self._names()[i] for i in shown]
+        pane = build_plotly_pane(plot_confusion_matrix(cm[np.ix_(shown, shown)], labels, normalize=normalize, title=""))
+        pane.height = max(450, 28 * len(labels) + 200)
+        return [pane, *_shown_classes_note(len(labels), len(cm), "with the most errors")]
+
     def _neighbor_table(self, row: int, n: int = 3) -> list[Any]:
         """The ``n`` training examples nearest to a sample, or nothing when it was not audited."""
         if self.neighbors is None:
@@ -204,7 +267,7 @@ class NlpReportBlocks(BaseReportBlocks):
             return []
         table = pd.DataFrame(
             {
-                "Nearest training examples": found["neighbor_text"],
+                "Nearest training examples": found["neighbor_text"].map(_excerpt),
                 "Label": found["neighbor_label"],
                 "Similarity": found["score"].map("{:.3f}".format),
             }
@@ -224,8 +287,8 @@ class NlpReportBlocks(BaseReportBlocks):
         if self.neighbors is None or self.neighbors.empty:
             return [heading, NO_NEIGHBORS]
         shares = pd.DataFrame({"pred": self._neighbor_share(pred), "true": self._neighbor_share(true)})
-        wrong = pd.Series(true != pred).loc[shares.index]
-        errors, correct = shares[wrong], shares[~wrong]
+        right_rows, wrong_rows = _outcomes(self.explanation)  # type: ignore[misc]  # the caller has ground truth
+        errors, correct = shares[wrong_rows[shares.index]], shares[right_rows[shares.index]]
         if errors.empty:
             return [heading, "*The neighbour audit covers no misclassified text.*"]
 
@@ -285,24 +348,26 @@ class NlpReportBlocks(BaseReportBlocks):
     def _example(self, row: int, show_neighbors: bool = True) -> list[Any]:
         """One sample: its labels, its tokens shaded toward the predicted class, its nearest training examples."""
         exp = self.explanation
-        summary = f"**Sample {exp.texts.index[row]}**: predicted **{exp.y_pred.iloc[row]}**"
+        summary = f"**Sample {_escape(exp.texts.index[row])}**: predicted **{_escape(exp.y_pred.iloc[row])}**"
         if exp.y_prob is not None:
             summary += f" ({exp.y_prob.iloc[row].max():.2f})"
-        if exp.y_true is not None:
-            summary += f", true **{exp.y_true.iloc[row]}**"
+        if exp.y_true is not None and pd.notna(exp.y_true.iloc[row]):
+            summary += f", true **{_escape(exp.y_true.iloc[row])}**"
         sentence = exp.plot.sentence(row=row, label_idx=predicted_label_idx(exp, row))
         items: list[Any] = [summary, pn.pane.HTML(dash_component_to_html(sentence))]
         return items + self._neighbor_table(row) if show_neighbors else items
 
     # ── blocks ──────────────────────────────────────────────────────────────────────────
     @block
-    def block_model_analysis(self, title: str = "Model information") -> BlockContent:
+    def block_model_analysis(self, title: str = "Model information", max_classes: int = 20) -> BlockContent:
         """Render the model and explanation method that produced the explanation.
 
         Parameters
         ----------
         title : str, default="Model information"
             Section title.
+        max_classes : int, default=20
+            Number of class names listed.
 
         Returns
         -------
@@ -310,6 +375,7 @@ class NlpReportBlocks(BaseReportBlocks):
             Section container with the model and method details.
         """
         exp = self.explanation
+        names = self._names()
         rows = {
             "Model": exp.model_id or "unknown",
             "Architecture": exp.architecture or "unknown",
@@ -319,10 +385,11 @@ class NlpReportBlocks(BaseReportBlocks):
             "Signed contributions": "yes" if exp.is_signed else "no",
             "Reference": exp.reference_kind,
             "Baseline token": exp.baseline_token or "none",
-            "Classes": ", ".join(exp.label_to_idx),
+            "Number of classes": len(names),
+            "Classes": ", ".join(names[:max_classes]) + ("…" if len(names) > max_classes else ""),
             "Explained samples": f"{exp.n_samples:,}",
         }
-        return title, ["  \n".join(f"**{key}**: {value}" for key, value in rows.items())]
+        return title, ["  \n".join(f"**{key}**: {_escape(value)}" for key, value in rows.items())]
 
     @block
     def block_dataset_analysis(
@@ -366,7 +433,7 @@ class NlpReportBlocks(BaseReportBlocks):
 
     @block
     def block_label_distribution(
-        self, title: str = "Label distribution", width: int = 700, height: int = 500
+        self, title: str = "Label distribution", width: int = 700, height: int = 500, max_classes: int = 20
     ) -> BlockContent:
         """Render predicted labels against true labels, when ground truth is known.
 
@@ -376,13 +443,15 @@ class NlpReportBlocks(BaseReportBlocks):
             Section title.
         width, height : int, default=700, 500
             Plot size in pixels.
+        max_classes : int, default=20
+            Number of classes shown; the less frequent ones are grouped as "Other".
 
         Returns
         -------
         pn.Column
             Section container with the label distribution plot.
         """
-        frames = [pd.DataFrame({"label": self.y_pred}).assign(Labels="pred")]
+        frames = [pd.DataFrame({"label": self.explanation.y_pred.astype(str)}).assign(Labels="pred")]
         if self.y_test is not None:
             frames.append(pd.DataFrame({"label": self.y_test}).assign(Labels="true"))
         fig = plot_distribution(
@@ -393,8 +462,11 @@ class NlpReportBlocks(BaseReportBlocks):
             hue_colors=self.style_dict["report_feature_distribution"],
             width=width,
             height=height,
+            nb_cat_max=max_classes,
         )
-        return title, [fig]
+        pane = build_plotly_pane(fig)
+        pane.height = max(450, 28 * min(self.explanation.n_classes, max_classes) + 200)
+        return title, [pane]
 
     def block_performance_metrics(
         self,
@@ -427,11 +499,13 @@ class NlpReportBlocks(BaseReportBlocks):
         pn.Column
             Section container with the two curves, or a note without probabilities or ground truth.
         """
-        confidence, correct = _confidence(self.explanation), _is_correct(self.explanation)
+        confidence, outcomes = _confidence(self.explanation), _outcomes(self.explanation)
         if confidence is None:
             return title, [NO_PROBABILITIES]
-        if correct is None:
+        if outcomes is None:
             return title, [NO_GROUND_TRUTH]
+        labelled = outcomes[0] | outcomes[1]
+        confidence, correct = confidence[labelled], outcomes[0][labelled]
         calibration = plot_calibration(confidence, correct, self.style_dict)
         calibration_note = (
             "- **Calibration**: when the model is 80% confident, is it right 80% of the time? Below the diagonal it is "
@@ -447,7 +521,9 @@ class NlpReportBlocks(BaseReportBlocks):
         ]
 
     @block
-    def block_word_importance(self, title: str = "Word importance", n_top: int = 20, **kwargs: Any) -> BlockContent:
+    def block_word_importance(
+        self, title: str = "Word importance", n_top: int = 20, max_classes: int = 20, **kwargs: Any
+    ) -> BlockContent:
         """Render corpus-level word importance, with one tab per class.
 
         "All classes" ranks words by how hard they push the model toward any class (a magnitude);
@@ -459,6 +535,8 @@ class NlpReportBlocks(BaseReportBlocks):
             Section title.
         n_top : int, default=20
             Number of words per chart.
+        max_classes : int, default=20
+            Number of classes with a tab, those with the most texts.
         **kwargs
             Forwarded to :meth:`~shapash.explainer.nlp_plotter.NlpPlotter.word_importance`, e.g.
             ``min_occurrences: 3`` for a ranking that is not dominated by words seen once.
@@ -472,13 +550,19 @@ class NlpReportBlocks(BaseReportBlocks):
         if exp.n_classes == 1:
             return title, [exp.plot.word_importance(label_idx=0, n_top=n_top, **kwargs)]
         charts = {ALL_CLASSES: exp.plot.word_importance(label_idx=None, n_top=n_top, **kwargs)}
-        for name, label_idx in exp.label_to_idx.items():
-            charts[name] = exp.plot.word_importance(label_idx=label_idx, n_top=n_top, **kwargs)
-        return title, [_tabs(charts)]
+        shown = _main_classes(exp, max_classes)
+        for name in shown:
+            charts[name] = exp.plot.word_importance(label_idx=exp.label_to_idx[name], n_top=n_top, **kwargs)
+        return title, [_tabs(charts), *_shown_classes_note(len(shown), exp.n_classes)]
 
     @block
     def block_word_profiles(
-        self, title: str = "Word profiles", n_words: int = 10, min_occurrences: int = 3, agg: str = "mean"
+        self,
+        title: str = "Word profiles",
+        n_words: int = 10,
+        min_occurrences: int = 3,
+        agg: str = "mean",
+        max_classes: int = 10,
     ) -> BlockContent:
         """Render, for the most influential words, their contribution to every class at once.
 
@@ -496,6 +580,8 @@ class NlpReportBlocks(BaseReportBlocks):
             little about the model.
         agg : {"mean", "sum", "mean_abs", "sum_abs"}, default="mean"
             How each word's occurrences collapse into one number per class.
+        max_classes : int, default=10
+            Number of classes per chart, those the word moves the most.
 
         Returns
         -------
@@ -506,11 +592,14 @@ class NlpReportBlocks(BaseReportBlocks):
         words = exp.word_importance(label_idx=None, n_top=n_words, min_occurrences=min_occurrences).index
         if len(words) == 0:
             return title, [f"*No word occurs at least {min_occurrences} times.*"]
-        profiles = {str(word): exp.plot.word_profile(str(word), agg=agg) for word in words}
-        return title, [_tabs(profiles)]
+        profiles = {str(word): exp.plot.word_profile(str(word), agg=agg, max_classes=max_classes) for word in words}
+        note = _shown_classes_note(min(max_classes, exp.n_classes), exp.n_classes, "each word moves the most")
+        return title, [_tabs(profiles), *note]
 
     @block
-    def block_confusion_matrix(self, title: str = "Confusion matrix", normalize: str | None = None) -> BlockContent:
+    def block_confusion_matrix(
+        self, title: str = "Confusion matrix", normalize: str | None = None, max_classes: int = 20
+    ) -> BlockContent:
         """Render predictions against ground truth.
 
         Parameters
@@ -519,6 +608,8 @@ class NlpReportBlocks(BaseReportBlocks):
             Section title.
         normalize : {None, "true"}, default=None
             ``"true"`` shows each row as recall instead of counts.
+        max_classes : int, default=20
+            Number of classes shown, those with the most errors. All of them with ``normalize="true"``.
 
         Returns
         -------
@@ -527,7 +618,7 @@ class NlpReportBlocks(BaseReportBlocks):
         """
         if not self.explanation.has_ground_truth:
             return title, [NO_GROUND_TRUTH]
-        return title, [self.explanation.plot.confusion(normalize=normalize, title="")]
+        return title, self._confusion(normalize, max_classes)
 
     @block
     def block_error_analysis(
@@ -537,6 +628,7 @@ class NlpReportBlocks(BaseReportBlocks):
         n_top: int = 15,
         n_examples: int = 2,
         normalize: str | None = None,
+        max_classes: int = 20,
     ) -> BlockContent:
         """Render the confusion matrix and, for its most frequent errors, the words behind them.
 
@@ -557,6 +649,9 @@ class NlpReportBlocks(BaseReportBlocks):
             Number of example sentences per cell.
         normalize : {None, "true"}, default=None
             ``"true"`` shows the confusion matrix rows as recall instead of counts.
+        max_classes : int, default=20
+            Number of classes in the confusion matrix, those with the most errors. All of them with
+            ``normalize="true"``.
 
         Returns
         -------
@@ -566,15 +661,17 @@ class NlpReportBlocks(BaseReportBlocks):
         exp = self.explanation
         if not exp.has_ground_truth:
             return title, [NO_GROUND_TRUTH]
-        content: list[Any] = [exp.plot.confusion(normalize=normalize, title="")]
+        content = self._confusion(normalize, max_classes)
 
-        names = list(exp.label_to_idx)
+        names = self._names()
         cm = exp.confusion_matrix()
         np.fill_diagonal(cm, 0)
         cells = [divmod(int(i), cm.shape[1]) for i in np.argsort(-cm, axis=None, kind="stable")[:n_cells]]
         cells = [(t, p) for t, p in cells if cm[t, p] > 0]
         if not cells:
-            return title, [*content, "*No misclassified sample.*"]
+            wrong = select_rows(exp, "misclassified", 1)
+            note = "Every error is on a label the model does not have." if wrong else "No misclassified sample."
+            return title, [*content, f"*{note}*"]
 
         true = exp.y_true.astype(str).to_numpy()  # type: ignore[union-attr]
         pred = exp.y_pred.astype(str).to_numpy()
@@ -600,7 +697,8 @@ class NlpReportBlocks(BaseReportBlocks):
             examples = [item for row in rows[:n_examples] for item in self._example(int(row))]
             caveat = " Few samples: interpret with caution." if len(rows) < 5 else ""
             panels[f"{names[t]} → {names[p]} ({len(rows)})"] = pn.Column(
-                f"**{len(rows)} sample(s)** labelled *{names[t]}* and predicted *{names[p]}*.{caveat}",
+                f"**{len(rows)} sample(s)** labelled *{_escape(names[t])}* and predicted "
+                f"*{_escape(names[p])}*.{caveat}",
                 pn.GridBox(*(build_plotly_pane(chart) for chart in charts), ncols=2, sizing_mode="stretch_width"),
                 *examples,
                 sizing_mode="stretch_width",
@@ -728,7 +826,7 @@ class NlpReportBlocks(BaseReportBlocks):
 
     @block
     def block_counterfactual_robustness(
-        self, title: str = "Robustness", n_top: int = 10, n_examples: int = 5
+        self, title: str = "Robustness", n_top: int = 10, n_examples: int = 5, max_classes: int = 20
     ) -> BlockContent:
         """Render how few words have to change for the model to change its prediction.
 
@@ -743,6 +841,8 @@ class NlpReportBlocks(BaseReportBlocks):
         n_examples : int, default=5
             Number of examples, the ones edited on the most common words first: a prediction should not
             hang on a word found in many texts.
+        max_classes : int, default=20
+            Number of predicted classes with their own row, those with the most texts.
 
         Returns
         -------
@@ -759,7 +859,9 @@ class NlpReportBlocks(BaseReportBlocks):
 
         sizes = range(1, int(changed["n_edits"].max()) + 1)
         groups = {ALL_CLASSES: audit} | {
-            name: audit[audit["label"] == name] for name in self.explanation.label_to_idx if name in set(audit["label"])
+            name: audit[audit["label"] == name]
+            for name in _main_classes(self.explanation, max_classes)
+            if name in set(audit["label"])
         }
         shares = pd.DataFrame(
             [
@@ -783,7 +885,9 @@ class NlpReportBlocks(BaseReportBlocks):
             .sort_values("Predictions changed", ascending=False, kind="stable")
             .head(n_top)
         )
-        frequent.insert(1, "Texts with the word", containing.reindex(frequent.index).astype("Int64"))
+        # An edited piece is not always a word of its own in the explanation, as "n" in "n'est".
+        texts_with = [int(containing[word]) if word in containing else "-" for word in frequent.index]
+        frequent.insert(1, "Texts with the word", texts_with)
         frequent = frequent.rename_axis("Word").reset_index()
 
         # A word found in many texts carries little meaning of its own: changing a prediction through it is
@@ -797,7 +901,9 @@ class NlpReportBlocks(BaseReportBlocks):
         examples = pd.DataFrame(
             {
                 "Sample": self.explanation.texts.index[examples["sample"]],
-                "Text": examples["text"].to_numpy(),
+                "Text": [
+                    _excerpt(text, words[0]) for text, words in zip(examples["text"], examples["words"], strict=True)
+                ],
                 "Edit": examples["edit"].to_numpy(),
                 "Before": [f"{la} ({p:.2f})" for la, p in zip(examples["label"], examples["prob"], strict=True)],
                 "After": [f"{la} ({p:.2f})" for la, p in zip(examples["new_label"], examples["new_prob"], strict=True)],
@@ -818,9 +924,9 @@ class NlpReportBlocks(BaseReportBlocks):
         self,
         title: str = "Suspicious words",
         n_top: int = 20,
-        min_share: float = 0.1,
+        min_share: float = 0.3,
         error_ratio: float = 2.0,
-        min_error_occurrences: int = 3,
+        min_error_texts: int = 3,
     ) -> BlockContent:
         """Render influential words with a property that makes their influence worth checking.
 
@@ -831,9 +937,10 @@ class NlpReportBlocks(BaseReportBlocks):
           ``min_share`` of the texts. Function words (pronouns, articles, negations) and phrasings
           shared by the whole corpus land here; a model leaning on them may have learnt a shortcut
           of the dataset rather than of the task.
-        - **non-alphabetic**: among those same drivers, with digits, symbols or markup.
+        - **non-alphabetic**: among those same drivers, with digits, symbols or markup. Apostrophes and
+          hyphens are part of a word.
         - **error-enriched**: among the ``n_top`` words most influential on misclassified texts (seen
-          there at least ``min_error_occurrences`` times), and at least ``error_ratio`` times more
+          in at least ``min_error_texts`` of them), and at least ``error_ratio`` times more
           influential there than on correctly classified ones (needs ground truth).
 
         Parameters
@@ -842,13 +949,15 @@ class NlpReportBlocks(BaseReportBlocks):
             Section title.
         n_top : int, default=20
             Number of candidates taken from each rule's ranking.
-        min_share : float, default=0.1
-            Share of texts from which a driver is flagged as frequent.
+        min_share : float, default=0.3
+            Share of texts from which a driver is flagged as frequent. High enough for long texts, where words
+            that do carry the meaning ("great" in movie reviews) are found in one text out of five.
         error_ratio : float, default=2.0
             Influence on errors over influence on correct predictions from which a word is flagged
             as error-enriched. A word absent from correct predictions has an infinite ratio.
-        min_error_occurrences : int, default=3
-            Occurrences in misclassified texts below which a word is not judged error-enriched.
+        min_error_texts : int, default=3
+            Misclassified texts with the word below which it is not judged error-enriched. Texts rather than
+            occurrences: one long text repeats many words.
 
         Returns
         -------
@@ -864,18 +973,16 @@ class NlpReportBlocks(BaseReportBlocks):
             share = counts.loc[word, "n_samples"] / exp.n_samples
             if share >= min_share:
                 reasons.setdefault(word, []).append(f"frequent ({share:.0%} of texts)")
-            if not str(word).isalpha():
+            if not re.sub("['’-]", "", str(word)).isalpha():
                 reasons.setdefault(word, []).append("non-alphabetic")
 
-        correct = _is_correct(exp)
-        if correct is not None and 0 < correct.sum() < len(correct):
+        correct, wrong = _outcomes(exp) or (np.zeros(0, dtype=bool), np.zeros(0, dtype=bool))
+        if correct.any() and wrong.any():
             vocabulary = len(counts)
-            on_errors = exp.word_importance(
-                label_idx=None,
-                n_top=vocabulary,
-                sample_indices=np.flatnonzero(~correct).tolist(),
-                min_occurrences=min_error_occurrences,
-            ).abs()
+            wrong_rows = np.flatnonzero(wrong).tolist()
+            on_errors = exp.word_importance(label_idx=None, n_top=vocabulary, sample_indices=wrong_rows).abs()
+            n_error_texts = exp.word_counts(sample_indices=wrong_rows)["n_samples"]
+            on_errors = on_errors[n_error_texts.reindex(on_errors.index) >= min_error_texts]
             on_correct = exp.word_importance(
                 label_idx=None, n_top=vocabulary, sample_indices=np.flatnonzero(correct).tolist()
             ).abs()
@@ -891,19 +998,20 @@ class NlpReportBlocks(BaseReportBlocks):
         mean = exp.word_importance(label_idx=None, n_top=len(counts))
         names = list(exp.label_to_idx)
         rows = []
-        for word, why in reasons.items():
+        for word, why in sorted(reasons.items(), key=lambda item: -mean[item[0]]):
             profile = aggregate_word_contributions(exp.word_occurrences(word))
             rows.append(
                 {
                     "Word": word,
                     "Pushes toward": names[int(profile.idxmax())],
-                    "Influence": round(float(mean[word]), 3),
-                    "Influence on errors": round(float(on_errors[word]), 3) if word in on_errors else "-",
+                    # Significant digits: contributions are spread over many more words in long texts.
+                    "Influence": f"{mean[word]:.2g}",
+                    "Influence on errors": f"{on_errors[word]:.2g}" if word in on_errors else "-",
                     "Occurrences": int(counts.loc[word, "n_occurrences"]),
                     "Why it is listed": ", ".join(why),
                 }
             )
-        table = pd.DataFrame(rows).sort_values("Influence", ascending=False)
+        table = pd.DataFrame(rows)
         if on_errors.empty:
             table = table.drop(columns="Influence on errors")
         return title, [_table(table)]
@@ -915,6 +1023,7 @@ class NlpReportBlocks(BaseReportBlocks):
         selection: str = "misclassified",
         n: int = 5,
         show_neighbors: bool = True,
+        max_classes: int = 20,
     ) -> BlockContent:
         """Render selected samples with their tokens shaded by contribution to the predicted class.
 
@@ -928,6 +1037,8 @@ class NlpReportBlocks(BaseReportBlocks):
             Maximum number of samples, per class for ``"prototype"``.
         show_neighbors : bool, default=True
             Add the nearest training examples under each sample the neighbour audit covers.
+        max_classes : int, default=20
+            Number of classes shown for ``"prototype"``, those with the most texts.
 
         Returns
         -------
@@ -939,7 +1050,10 @@ class NlpReportBlocks(BaseReportBlocks):
             return title, [NO_GROUND_TRUTH]
         if selection in ("confident", "uncertain", "prototype") and exp.y_prob is None:
             return title, [NO_PROBABILITIES]
-        rows = select_rows(exp, selection, n)
+        rows = select_rows(exp, selection, n, max_classes)
         if not rows:
             return title, ["*No sample matches this selection.*"]
-        return title, [item for row in rows for item in self._example(row, show_neighbors)]
+        content = [item for row in rows for item in self._example(row, show_neighbors)]
+        if selection == "prototype":
+            content += _shown_classes_note(min(max_classes, exp.n_classes), exp.n_classes)
+        return title, content

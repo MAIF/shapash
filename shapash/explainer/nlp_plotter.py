@@ -517,6 +517,7 @@ class NlpPlotter:
         title: str | None = None,
         width: int | None = 640,
         height: int | None = None,
+        max_classes: int | None = None,
     ) -> go.Figure:
         """Profile of one word: its aggregated contribution to every class at once.
 
@@ -542,6 +543,8 @@ class NlpPlotter:
             Overrides the default, which names the word and the aggregation.
         width, height : int, optional
             Figure size in pixels.
+        max_classes : int, optional
+            Show only the classes the word moves the most, in their usual order. All of them by default.
 
         Returns
         -------
@@ -558,6 +561,8 @@ class NlpPlotter:
             scope = " in the selected samples" if sample_indices is not None else ""
             raise ValueError(f"{word!r} does not occur{scope} in this explanation.")
         stats = aggregate_word_contributions(occurrences, agg=agg)
+        if max_classes is not None:
+            stats = stats[stats.abs().nlargest(max_classes).index.sort_values()]
         agg_label = WORD_AGGREGATIONS[agg][0]
 
         spread = None

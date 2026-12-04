@@ -4,6 +4,8 @@
 # You can reorder sections/blocks, remove blocks, or add new ones supported by NlpReportBlocks.
 # Blocks that need ground truth show a note when explain() was called without labels (`y`).
 # Robustness and nearest training examples need the audits given to generate_report().
+# With many classes, blocks show the main ones and say so: set their `max_classes` to change how many.
+# Nothing is drawn at random here: the same explanation and audits give the same report.
 
 sections:
   # - type: header
@@ -112,6 +114,7 @@ sections:
       title: "Examples"
     blocks:
       # selection: prototype | misclassified | confident | uncertain | first
+      # Each one is a ranking by confidence, not a random sample; ties keep the order of the texts.
       - type: local_examples
         params:
           title: "Class prototypes"
