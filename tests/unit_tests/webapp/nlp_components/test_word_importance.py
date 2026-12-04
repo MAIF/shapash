@@ -74,8 +74,8 @@ class TestGlobalWordImportancePanel(unittest.TestCase):
         self.assertEqual(self._words(self._call(rank_by="sum"))[0], "common")
 
     def test_axis_names_the_statistic_drawn(self):
-        self.assertEqual(self._call(rank_by="mean").layout.xaxis.title.text, "Mean SHAP contribution")
-        self.assertEqual(self._call(rank_by="sum").layout.xaxis.title.text, "Total SHAP contribution")
+        self.assertEqual(self._call(rank_by="mean").layout.xaxis.title.text, "Mean contribution")
+        self.assertEqual(self._call(rank_by="sum").layout.xaxis.title.text, "Total contribution")
 
     def test_frequency_floor_removes_rare_words(self):
         self.assertIn("rare", self._words(self._call(floor=1)))
@@ -146,10 +146,10 @@ class TestGlobalWordImportancePanel(unittest.TestCase):
         self.assertEqual(dict(zip(self._words(self._call()), self._values(self._call())))["mild"], -0.5)
 
     def test_all_classes_names_its_statistic_on_the_axis(self):
-        self.assertEqual(self._call(label="all").layout.xaxis.title.text, "Largest |mean SHAP| across classes")
+        self.assertEqual(self._call(label="all").layout.xaxis.title.text, "Largest |mean contribution| across classes")
         self.assertEqual(
             self._call(label="all", rank_by="sum").layout.xaxis.title.text,
-            "Largest |total SHAP| across classes",
+            "Largest |total contribution| across classes",
         )
 
     def test_all_classes_ignores_a_stale_sign_filter(self):

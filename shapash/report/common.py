@@ -18,6 +18,7 @@ class ReportTemplate(Enum):
 
     DEFAULT_REGRESSION = "default_regression_report.yml"
     DEFAULT_CLASSIFICATION = "default_classification_report.yml"
+    DEFAULT_NLP = "default_nlp_report.yml"
 
     # Other templates could be available
     # MINI = "mini_report.yml"

@@ -1,0 +1,148 @@
+# default_nlp_report.yml
+# Smart report configuration for text classification (NlpExplanation.generate_report).
+# This file is a template: edit titles, texts, and block parameters for your project.
+# You can reorder sections/blocks, remove blocks, or add new ones supported by NlpReportBlocks.
+# Blocks that need ground truth show a note when explain() was called without labels (`y`).
+# Robustness and nearest training examples need the audits given to generate_report().
+# With many classes, blocks show the main ones and say so: set their `max_classes` to change how many.
+# Nothing is drawn at random here: the same explanation and audits give the same report.
+
+sections:
+  # - type: header
+  #   params:
+  #     title: Your project title
+  #     subtitle: >
+  #       Some subtitle for your project
+
+  # - type: group
+  #   params:
+  #     title: "Project information"
+  #   blocks:
+  #     - type: text
+  #       params:
+  #         title: "General information"
+  #         content:
+  #           version: x.y.z
+  #           name: Name of your project
+  #           purpose: ...
+  #           date: 1970-01-01
+  #           contributors: Your Name
+
+  # Model checkpoint and the explanation method that produced the contributions.
+  - type: model_analysis
+    params:
+      title: "Model analysis"
+
+  - type: group
+    params:
+      title: "Dataset analysis"
+    blocks:
+      # Text length statistics and words-per-text distribution.
+      - type: dataset_analysis
+        params:
+          title: "Text lengths"
+
+      # Predicted labels, against true labels when available.
+      - type: label_distribution
+        params:
+          title: "Label distribution"
+
+  - type: group
+    params:
+      title: "Model performance"
+    blocks:
+      # Add/remove metrics using fully qualified function paths and optional keyword params.
+      - type: performance_metrics
+        params:
+          title: "Metrics"
+          metrics:
+            - path: "sklearn.metrics.accuracy_score"
+              name: "Accuracy"
+            - path: "sklearn.metrics.precision_score"
+              name: "Precision (macro)"
+              params: {average: macro, zero_division: 0}
+            - path: "sklearn.metrics.recall_score"
+              name: "Recall (macro)"
+              params: {average: macro, zero_division: 0}
+            - path: "sklearn.metrics.f1_score"
+              name: "F1 (macro)"
+              params: {average: macro, zero_division: 0}
+
+      # Calibration, and errors found by checking the predictions with the lowest probability.
+      - type: prediction_confidence
+        params:
+          title: "Predicted probabilities"
+
+  - type: group
+    params:
+      title: "Model explainability"
+    blocks:
+      # One tab for "All classes", then one per class.
+      # `min_occurrences` keeps words seen once from dominating the ranking.
+      - type: word_importance
+        params:
+          title: "Word importance"
+          n_top: 20
+          min_occurrences: 3
+
+      # Each top word's contribution to every class, with its spread across occurrences.
+      - type: word_profiles
+        params:
+          title: "Word profiles"
+          n_words: 15
+
+  # Confusion matrix, then the words and examples behind its most frequent errors, with their
+  # nearest training examples when generate_report() received `neighbors`.
+  - type: error_analysis
+    params:
+      title: "Error analysis"
+      n_cells: 5
+
+  # Pairs of classes with many borderline or confused texts, and the words pushing toward both.
+  - type: class_overlap
+    params:
+      title: "Class overlap"
+      n_pairs: 5
+      margin: 0.5
+
+  # How few words change a prediction. Needs `counterfactuals` in generate_report().
+  - type: counterfactual_robustness
+    params:
+      title: "Robustness"
+
+  # Influential words that are frequent, non-alphabetic, or much more influential on errors.
+  - type: suspicious_words
+    params:
+      title: "Suspicious words"
+
+  - type: group
+    params:
+      title: "Examples"
+    blocks:
+      # selection: prototype | misclassified | confident | uncertain | first
+      # Each one is a ranking by predicted probability, not a random sample; ties keep the order of the texts.
+      - type: local_examples
+        params:
+          title: "Misclassified"
+          selection: misclassified
+          n: 5
+
+      # `prototype`: the highest probabilities of each class, rather than overall with `confident`.
+      - type: local_examples
+        params:
+          title: "Most confident"
+          selection: prototype
+          n: 1
+          show_neighbors: false
+
+      - type: local_examples
+        params:
+          title: "Least confident"
+          selection: uncertain
+          n: 5
+
+  - type: callout
+    params:
+      body: >
+        Contributions explain the model's behaviour on these samples; they do not establish
+        causal effects of words on the true label.

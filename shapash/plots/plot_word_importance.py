@@ -29,10 +29,10 @@ _VALUE_LABEL_PAD = 0.18
 # its result. A mean, a total and a cross-class magnitude are three different quantities drawn as
 # identical-looking bars, and the axis is the only place a reader can tell which one they have.
 _AXIS_TITLES = {
-    "mean": "Mean SHAP contribution",
-    "sum": "Total SHAP contribution",
-    "mean_across_classes": "Largest |mean SHAP| across classes",
-    "sum_across_classes": "Largest |total SHAP| across classes",
+    "mean": "Mean contribution",
+    "sum": "Total contribution",
+    "mean_across_classes": "Largest |mean contribution| across classes",
+    "sum_across_classes": "Largest |total contribution| across classes",
 }
 
 
@@ -40,10 +40,10 @@ def word_importance_axis_title(name: str | None) -> str:
     """X-axis label for a ``word_importance`` result, from the ``.name`` it carries.
 
     Shared by every caller so the wording cannot drift between the library plot and the webapp
-    panel drawing the same numbers. Falls back to the neutral "SHAP contribution" for a Series
+    panel drawing the same numbers. Falls back to the neutral "Contribution" for a Series
     that did not come from ``word_importance``.
     """
-    return _AXIS_TITLES.get(name or "", "SHAP contribution")
+    return _AXIS_TITLES.get(name or "", "Contribution")
 
 
 def empty_word_figure(message: str) -> go.Figure:
@@ -77,7 +77,7 @@ def empty_word_figure(message: str) -> go.Figure:
 def plot_word_importance(
     word_imp: pd.Series,
     title: str | None = "Word importance",
-    x_title: str = "Mean SHAP contribution",
+    x_title: str = "Mean contribution",
     width: int | None = 900,
     height: int | None = None,
     show_values: bool = True,
