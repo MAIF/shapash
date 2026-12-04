@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from shapash._optional import import_optional_module
 from shapash.model.base import (
     SupportsTokenization,
     TextModel,
+    resolve_class_names,
 )
 from shapash.model.encoder import _DECISION_SPACE, EncoderClassifierModel, _position_capacity
 
@@ -194,10 +196,16 @@ def _probs_from_pipeline_output(raw: list, order: list[str]) -> np.ndarray:
     rows = raw if raw and isinstance(raw[0], list) else [[r] for r in raw]
     matrix = np.zeros((len(rows), len(order)), dtype=np.float64)
     for i, row in enumerate(rows):
-        scores = {d["label"]: float(d["score"]) for d in row}
+        scores = {str(d["label"]): float(d["score"]) for d in row}
         for j, label in enumerate(order):
             matrix[i, j] = scores.get(label, 0.0)
     return matrix
+
+
+def _config_label_names(classifier: Any) -> list[str] | None:
+    """Class names of a transformers model in output-column order, or ``None`` when its config has none."""
+    id2label = getattr(getattr(classifier, "config", None), "id2label", None)
+    return [str(id2label[i]) for i in sorted(id2label)] if isinstance(id2label, dict) and id2label else None
 
 
 class HFPipelineModel(TextModel, SupportsTokenization):
@@ -209,13 +217,15 @@ class HFPipelineModel(TextModel, SupportsTokenization):
         A ``text-classification`` pipeline, whatever its ``top_k``: a copy returning every class score
         is used, and the caller's pipeline is left as it is.
     label_names : list[str] or None
-        Class names in output-column order. When ``None``, inferred from the pipeline's first
-        prediction (the labels it emits). When given, validated against those labels on the first
-        prediction — a mismatched set raises ``ValueError`` rather than silently misaligning columns.
+        Not needed when the model's config names its classes, as SHAP requires: the list must then be
+        exactly those names, in class-index order. Otherwise it sets the column order (the first
+        prediction does when ``None``), and raises ``ValueError`` on the first prediction if the pipeline
+        emits other labels.
     """
 
     def __init__(self, pipeline: Any, label_names: list[str] | None = None) -> None:
-        super().__init__(label_names=label_names)
+        own = _config_label_names(getattr(pipeline, "model", None))
+        super().__init__(label_names=resolve_class_names(label_names, own))
         # A pipeline returns its top class only by default, and SHAP, which calls it directly, would read
         # the missing scores as 0. The copy is shallow: the model itself is shared.
         self.pipeline = copy.copy(pipeline)
@@ -243,7 +253,7 @@ class HFPipelineModel(TextModel, SupportsTokenization):
         raw = self.pipeline(list(texts), top_k=None)
         if self._order is None:
             first = raw[0] if raw and isinstance(raw[0], list) else raw
-            labels = [d["label"] for d in first]
+            labels = [str(d["label"]) for d in first]
             if self.label_names is not None:
                 if set(self.label_names) != set(labels):
                     raise ValueError(
@@ -326,9 +336,7 @@ class HFClassifierModel(EncoderClassifierModel):
         max_length: int | None = None,
     ) -> None:
         if label_names is None:
-            id2label = getattr(getattr(classifier, "config", None), "id2label", None)
-            if id2label:
-                label_names = [id2label[i] for i in sorted(id2label)]
+            label_names = _config_label_names(classifier)
         else:
             # Only an *explicit* list can be wrong: names read from ``config.id2label`` above always
             # match ``num_labels`` by construction. A wrong-length list would otherwise misalign every
@@ -338,6 +346,15 @@ class HFClassifierModel(EncoderClassifierModel):
                 raise ValueError(
                     f"{len(label_names)} label name(s) {label_names!r} for a {num_labels}-class model. "
                     "Pass exactly one label name per output column, in class-index order."
+                )
+            own, given = _config_label_names(classifier), [str(name) for name in label_names]
+            if own is not None and given != own and sorted(given) == sorted(own):
+                # Not an error: this is also how a wrong config is corrected.
+                warnings.warn(
+                    f"label_names {given!r} are the classes of the model's config in another order: {own!r}. "
+                    "The names are applied to the output columns as given, so predictions change names. "
+                    "Leave label_names=None unless the config is wrong.",
+                    stacklevel=2,
                 )
         super().__init__(
             classifier,

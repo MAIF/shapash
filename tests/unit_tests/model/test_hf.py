@@ -59,6 +59,18 @@ class TestHFPipelineModelLabelOrder(unittest.TestCase):
         self.assertEqual(model.label_names, ["positive", "negative"])
         self.assertEqual(list(probs[0]), [0.9, 0.1])
 
+    def test_columns_follow_the_model_config_rather_than_the_first_prediction(self):
+        # SHAP reads the pipeline's outputs in class-index order, so any other order would put a
+        # class's contributions under another class's name.
+        pipeline = FakePipeline(_rows([("positive", 0.9), ("negative", 0.1)]))
+        pipeline.model = SimpleNamespace(config=SimpleNamespace(id2label={0: "negative", 1: "positive"}))
+        model = HFPipelineModel(pipeline)
+        self.assertEqual(model.label_names, ["negative", "positive"])
+        self.assertEqual(list(model.predict(["great movie"])[0]), [0.1, 0.9])
+        for names in (["positive", "negative"], ["bad", "good"]):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "own class names"):
+                HFPipelineModel(pipeline, label_names=names)
+
     def test_every_class_score_is_requested_without_changing_the_callers_pipeline(self):
         pipeline = FakePipeline(_rows([("positive", 0.9), ("negative", 0.1)]))
         pipeline._postprocess_params = {"function_to_apply": "softmax"}

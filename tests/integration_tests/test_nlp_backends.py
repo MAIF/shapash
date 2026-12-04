@@ -85,6 +85,7 @@ def test_shap_explains_every_class_of_a_default_pipeline(model):
     pipe = transformers.pipeline("text-classification", model=model.classifier, tokenizer=model.tokenizer, device=-1)
     xpl = NlpExplainer(pipe, backend=NlpShapBackend(explainer_compute_args=_SHAP_FAST))
     explanation = xpl.explain(_SPACE_TEXTS)
+    assert explanation.label_names == list(explanation.y_prob.columns)
     for i, text in enumerate(_SPACE_TEXTS):
         total = explanation.base_values[i] + explanation.values[i].sum(axis=0)
         np.testing.assert_allclose(total, model.predict([text])[0], atol=1e-4)
