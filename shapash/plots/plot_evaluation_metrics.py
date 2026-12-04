@@ -287,7 +287,7 @@ def plot_calibration(
     confidence: np.ndarray, correct: np.ndarray, style_dict: dict[str, Any], n_bins: int = 10, height: int = 450
 ) -> go.Figure:
     """
-    Plot the accuracy of the predictions against their confidence.
+    Plot the accuracy of the predictions against their predicted probability.
 
     Parameters
     ----------
@@ -298,14 +298,14 @@ def plot_calibration(
     style_dict : dict
         Dictionary containing style settings used in Shapash plots.
     n_bins : int, optional
-        Number of confidence ranges of equal width between 0 and 1. Empty ones are not drawn.
+        Number of probability ranges of equal width between 0 and 1. Empty ones are not drawn.
     height : int, optional
         Plotly figure height.
 
     Returns
     -------
     go.Figure
-        One point per range, larger when it holds more samples, and the diagonal of a perfect calibration.
+        One point per range, with its number of samples, and the diagonal of a perfect calibration.
     """
     confidence = np.clip(confidence, 0, 1)  # a float32 softmax can exceed 1 by rounding
     accuracy, mean_confidence = calibration_curve(correct.astype(int), confidence, n_bins=n_bins)
@@ -315,16 +315,25 @@ def plot_calibration(
     curve = go.Scatter(
         x=100 * mean_confidence,
         y=100 * accuracy,
-        mode="lines+markers",
+        mode="markers+text",
         name="Model",
         marker={"size": 6 + 12 * np.sqrt(counts / counts.max())},
+        text=[f"{count:,}" for count in counts],
+        textposition="top center",
+        cliponaxis=False,
         hovertext=[
-            f"<b>{count} texts</b><br>Mean confidence: {conf:.1%}<br>Accuracy: {acc:.1%}"
-            for count, conf, acc in zip(counts, mean_confidence, accuracy, strict=True)
+            f"<b>{count} texts</b><br>Mean predicted probability: {prob:.1%}<br>Accuracy: {acc:.1%}"
+            for count, prob, acc in zip(counts, mean_confidence, accuracy, strict=True)
         ],
     )
     return _plot_against_diagonal(
-        curve, "Perfect calibration", "Calibration", "Mean confidence (%)", "Accuracy (%)", style_dict, height
+        curve,
+        "Perfect calibration",
+        "Calibration",
+        "Mean predicted probability (%)",
+        "Accuracy (%)",
+        style_dict,
+        height,
     )
 
 
@@ -332,7 +341,7 @@ def plot_errors_found(
     confidence: np.ndarray, correct: np.ndarray, style_dict: dict[str, Any], height: int = 450
 ) -> go.Figure:
     """
-    Plot the share of errors found by checking predictions by hand, the least confident ones first.
+    Plot the share of errors found by checking predictions by hand, the lowest predicted probabilities first.
 
     Parameters
     ----------
@@ -359,13 +368,13 @@ def plot_errors_found(
     n_samples, n_errors = len(correct), int((~correct).sum())
     n_checked = np.rint(fractions * n_samples).astype(int)
     n_found = np.rint(found * n_errors).astype(int)
-    # Most confident of the checked samples: the threshold below which predictions are sent to a check.
+    # Highest probability among the checked samples: the threshold below which predictions are sent to a check.
     threshold = np.sort(confidence)[np.maximum(n_checked, 1) - 1]
     n_left = n_samples - n_checked
     accuracy_left = 1 - (n_errors - n_found) / np.maximum(n_left, 1)
     hover = [
         f"<b>{checked} texts checked</b>"
-        + (f" (confidence up to {limit:.3f})" if checked else "")
+        + (f" (predicted probability up to {limit:.3f})" if checked else "")
         + f"<br>{errors} of {n_errors} errors found"
         + (f"<br>Accuracy on the {left} other texts: {accuracy:.1%}" if left else "")
         for checked, limit, errors, left, accuracy in zip(
@@ -376,7 +385,7 @@ def plot_errors_found(
         x=100 * n_checked / n_samples,  # the fractions, rounded to whole samples
         y=100 * found,
         mode="lines",
-        name="Least confident first",
+        name="Lowest probability first",
         hovertext=hover,
     )
     fig = _plot_against_diagonal(

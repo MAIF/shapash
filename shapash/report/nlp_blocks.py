@@ -12,7 +12,7 @@ import pandas as pd
 import panel as pn
 
 from shapash.explainer.nlp_comparison import predicted_label_idx
-from shapash.explainer.nlp_explanation import aggregate_word_contributions
+from shapash.explainer.nlp_explanation import WORD_AGGREGATIONS, aggregate_word_contributions
 from shapash.plots.plot_confusion_matrix import plot_confusion_matrix
 from shapash.plots.plot_evaluation_metrics import plot_calibration, plot_errors_found
 from shapash.plots.plot_univariate import plot_distribution
@@ -40,7 +40,7 @@ NO_NEIGHBORS = (
 )
 SELECTIONS = ("misclassified", "confident", "uncertain", "prototype", "first")
 ALL_CLASSES = "All classes"
-BOTH_NEARBY = "Both labels nearby"
+NEAR_BOTH = "Near both classes"
 # Characters a table shows of one text: reviews and articles would otherwise fill the page.
 _EXCERPT_WIDTH = 300
 
@@ -179,7 +179,11 @@ def _tabs(panels: dict[str, Any]) -> pn.Tabs:
     Tabs rather than a select widget: tabs switch in the browser, while an embedded select stores
     every combination of every select in the report, which multiplies the file size.
     """
-    return pn.Tabs(*[(name, _coerce_viewable(item)) for name, item in panels.items()], sizing_mode="stretch_width")
+    return pn.Tabs(
+        *[(name, _coerce_viewable(item)) for name, item in panels.items()],
+        sizing_mode="stretch_width",
+        stylesheets=[".bk-headers-wrapper { flex-wrap: wrap; }"],  # tabs past the first line are hidden otherwise
+    )
 
 
 def _table(df: pd.DataFrame) -> pn.pane.DataFrame:
@@ -338,12 +342,12 @@ class NlpReportBlocks(BaseReportBlocks):
         both = (shares > 0).all(axis=1)
         audited, rest = shares.index.intersection(contested), shares.index.intersection(others)
         if audited.empty:
-            return {"Nearest training examples": "-", BOTH_NEARBY: "-"}
+            return {"Nearest training examples": "-", NEAR_BOTH: "-"}
         mean = shares.loc[audited].mean()
         nearby = f"{both[audited].mean():.0%}"
         if not rest.empty:
             nearby += f" (other texts: {both[rest].mean():.0%})"
-        return {"Nearest training examples": f"{a} {mean['a']:.0%}, {b} {mean['b']:.0%}", BOTH_NEARBY: nearby}
+        return {"Nearest training examples": f"{a} {mean['a']:.0%}, {b} {mean['b']:.0%}", NEAR_BOTH: nearby}
 
     def _example(self, row: int, show_neighbors: bool = True) -> list[Any]:
         """One sample: its labels, its tokens shaded toward the predicted class, its nearest training examples."""
@@ -383,7 +387,6 @@ class NlpReportBlocks(BaseReportBlocks):
             "Explained output": exp.output_space,
             "Additive contributions": "yes" if exp.is_additive else "no",
             "Signed contributions": "yes" if exp.is_signed else "no",
-            "Reference": exp.reference_kind,
             "Baseline token": exp.baseline_token or "none",
             "Number of classes": len(names),
             "Classes": ", ".join(names[:max_classes]) + ("…" if len(names) > max_classes else ""),
@@ -483,21 +486,21 @@ class NlpReportBlocks(BaseReportBlocks):
         return super().block_performance_metrics(title=title, color=color, metrics=metrics)
 
     @block
-    def block_prediction_confidence(self, title: str = "Prediction confidence") -> BlockContent:
-        """Render how far the top-class probability can be trusted.
+    def block_prediction_confidence(self, title: str = "Predicted probabilities") -> BlockContent:
+        """Render how far the probability of the predicted class can be trusted.
 
-        Side by side: the calibration curve, and the errors found by checking the least confident
-        predictions by hand.
+        Side by side: the calibration chart, and the errors found by checking by hand the predictions
+        with the lowest probability.
 
         Parameters
         ----------
-        title : str, default="Prediction confidence"
+        title : str, default="Predicted probabilities"
             Section title.
 
         Returns
         -------
         pn.Column
-            Section container with the two curves, or a note without probabilities or ground truth.
+            Section container with the two charts, or a note without probabilities or ground truth.
         """
         confidence, outcomes = _confidence(self.explanation), _outcomes(self.explanation)
         if confidence is None:
@@ -508,21 +511,28 @@ class NlpReportBlocks(BaseReportBlocks):
         confidence, correct = confidence[labelled], outcomes[0][labelled]
         calibration = plot_calibration(confidence, correct, self.style_dict)
         calibration_note = (
-            "- **Calibration**: when the model is 80% confident, is it right 80% of the time? Below the diagonal it is "
-            "overconfident, above it underconfident. Larger points hold more texts."
+            "- **Calibration**: when the model predicts a class with a probability of 80%, is it right 80% of the time? "
+            "Texts are grouped by the probability of their predicted class (0-10%, 10-20%, …), and each point is one "
+            "group, with its number of texts. Below the diagonal, the model is right less often than its "
+            "probabilities say. Points with few texts are not reliable, and groups without texts are not drawn."
         )
         if correct.all():
             return title, [calibration_note, calibration, "*No misclassified sample.*"]
         return title, [
             calibration_note
-            + "\n- **Errors found by checking**: if someone checks the predictions by hand, starting with those the "
-            "model is least sure about, how many of the errors do they find?",
+            + "\n- **Errors found by checking**: if someone checks the predictions by hand, starting with the "
+            "lowest probabilities, how many of the errors do they find?",
             (calibration, plot_errors_found(confidence, correct, self.style_dict)),
         ]
 
     @block
     def block_word_importance(
-        self, title: str = "Word importance", n_top: int = 20, max_classes: int = 20, **kwargs: Any
+        self,
+        title: str = "Word importance",
+        n_top: int = 20,
+        max_classes: int = 20,
+        min_occurrences: int = 1,
+        **kwargs: Any,
     ) -> BlockContent:
         """Render corpus-level word importance, with one tab per class.
 
@@ -537,9 +547,10 @@ class NlpReportBlocks(BaseReportBlocks):
             Number of words per chart.
         max_classes : int, default=20
             Number of classes with a tab, those with the most texts.
+        min_occurrences : int, default=1
+            Words seen fewer times are left out: above 1, words seen once do not dominate the ranking.
         **kwargs
-            Forwarded to :meth:`~shapash.explainer.nlp_plotter.NlpPlotter.word_importance`, e.g.
-            ``min_occurrences: 3`` for a ranking that is not dominated by words seen once.
+            Forwarded to :meth:`~shapash.explainer.nlp_plotter.NlpPlotter.word_importance`.
 
         Returns
         -------
@@ -547,19 +558,24 @@ class NlpReportBlocks(BaseReportBlocks):
             Section container with one chart per tab.
         """
         exp = self.explanation
+        kwargs |= {"n_top": n_top, "min_occurrences": min_occurrences}
+        note = f"The words that influence the model most, up to {n_top} per chart"
+        note += f", among those seen at least {min_occurrences} times." if min_occurrences > 1 else "."
+        direction = " Positive values push toward the class, negative values away from it." if exp.is_signed else ""
         if exp.n_classes == 1:
-            return title, [exp.plot.word_importance(label_idx=0, n_top=n_top, **kwargs)]
-        charts = {ALL_CLASSES: exp.plot.word_importance(label_idx=None, n_top=n_top, **kwargs)}
+            return title, [note + direction, exp.plot.word_importance(label_idx=0, **kwargs)]
+        note += f' "{ALL_CLASSES}" ranks them by their strongest effect on any class; the other tabs show one class.'
+        charts = {ALL_CLASSES: exp.plot.word_importance(label_idx=None, **kwargs)}
         shown = _main_classes(exp, max_classes)
         for name in shown:
-            charts[name] = exp.plot.word_importance(label_idx=exp.label_to_idx[name], n_top=n_top, **kwargs)
-        return title, [_tabs(charts), *_shown_classes_note(len(shown), exp.n_classes)]
+            charts[name] = exp.plot.word_importance(label_idx=exp.label_to_idx[name], **kwargs)
+        return title, [note + direction, _tabs(charts), *_shown_classes_note(len(shown), exp.n_classes)]
 
     @block
     def block_word_profiles(
         self,
         title: str = "Word profiles",
-        n_words: int = 10,
+        n_words: int = 15,
         min_occurrences: int = 3,
         agg: str = "mean",
         max_classes: int = 10,
@@ -573,7 +589,7 @@ class NlpReportBlocks(BaseReportBlocks):
         ----------
         title : str, default="Word profiles"
             Section title.
-        n_words : int, default=10
+        n_words : int, default=15
             Number of words offered, taken from the all-classes word importance ranking.
         min_occurrences : int, default=3
             Words seen fewer times are not offered: a profile over one or two occurrences says
@@ -593,8 +609,18 @@ class NlpReportBlocks(BaseReportBlocks):
         if len(words) == 0:
             return title, [f"*No word occurs at least {min_occurrences} times.*"]
         profiles = {str(word): exp.plot.word_profile(str(word), agg=agg, max_classes=max_classes) for word in words}
-        note = _shown_classes_note(min(max_classes, exp.n_classes), exp.n_classes, "each word moves the most")
-        return title, [_tabs(profiles), *note]
+        is_mean = WORD_AGGREGATIONS[agg][2] == "mean"
+        note = (
+            f"The most influential words (up to {n_words}, seen at least {min_occurrences} times), one tab each, with "
+            f"their {'average' if is_mean else 'total'} contribution to each class."
+        )
+        if is_mean:
+            note += (
+                " Error bars show how much it varies between occurrences: when they are short, the word acts the "
+                "same way in every text."
+            )
+        shown = _shown_classes_note(min(max_classes, exp.n_classes), exp.n_classes, "each word moves the most")
+        return title, [note, _tabs(profiles), *shown]
 
     @block
     def block_confusion_matrix(
@@ -676,8 +702,14 @@ class NlpReportBlocks(BaseReportBlocks):
         true = exp.y_true.astype(str).to_numpy()  # type: ignore[union-attr]
         pred = exp.y_pred.astype(str).to_numpy()
         content += self._neighbors_of_errors(true, pred, [(names[t], names[p]) for t, p in cells])
-        content.append("### Words and examples per error type")
         confidence = _confidence(exp)
+        content += [
+            "### Words and examples per error type",
+            "One tab per type of error (true → predicted), the most frequent first, with its number of texts. On the "
+            "left, the words that influence the predicted class most in these texts; on the right, the same for the "
+            f"true class. Below, up to {n_examples} of these texts"
+            + (", those with the highest predicted probability." if confidence is not None else "."),
+        ]
         panels: dict[str, Any] = {}
         for t, p in cells:
             rows = np.flatnonzero((true == names[t]) & (pred == names[p]))
@@ -688,8 +720,8 @@ class NlpReportBlocks(BaseReportBlocks):
                     label_idx=idx,
                     n_top=n_top,
                     sample_indices=indices,
-                    title=f"Words toward {kind}: {names[idx]}",
-                )
+                    title=f"Influential words for {kind}: {names[idx]}",
+                ).update_layout(title={"x": 0, "xanchor": "left"})  # centred, the toolbar covers it
                 for kind, idx in (("predicted", p), ("true", t))
             )
             if confidence is not None:
@@ -792,28 +824,26 @@ class NlpReportBlocks(BaseReportBlocks):
             table = table.drop(columns="Borderline texts")
         if not exp.has_ground_truth:
             table = table.drop(columns="Errors (true → predicted)")
-        # One definition per column the table really has.
-        definitions = [
-            "**Contested texts**: borderline, or labelled with one class and predicted as the other. The "
-            "percentage is over the texts labelled or predicted as either class."
-        ]
-        if top_two is not None:
-            definitions.insert(
-                0,
-                f"**Borderline texts**: the two classes are the model's two most probable ones, less than {margin:.2f} "
-                f"apart (for instance {0.5 + margin / 4:.2f} against {0.5 - margin / 4:.2f}).",
-            )
-        if BOTH_NEARBY in table:
-            definitions.append(
-                "**Nearest training examples**: the labels they carry, on average over the contested texts. "
-                f"**{BOTH_NEARBY}**: share of the contested texts that have both labels among them, against the other "
-                "texts of the two classes. A high share means that training texts the model sees as similar carry "
-                "either label."
-            )
+        known = exp.has_ground_truth
+        contested = ["borderline"] if top_two is not None else []
+        contested += ["labelled with one class and predicted as the other"] if known else []
+        legend = {
+            "Contested texts": f"{', or '.join(contested)}. The percentage is over the texts "
+            f"{'labelled or ' if known else ''}predicted as either class.",
+            "Borderline texts": f"the two classes are the model's two most probable ones, less than {margin:.2f} apart "
+            f"(for instance {0.5 + margin / 4:.2f} against {0.5 - margin / 4:.2f}).",
+            "Errors (true → predicted)": "texts labelled with one class and predicted as the other, in each direction.",
+            "Words pushing toward both": f"words with a positive average contribution to both classes, seen at least "
+            f"{min_occurrences} times.",
+            "Nearest training examples": "the labels of the training examples nearest to the contested texts, on average.",
+            NEAR_BOTH: "share of the contested texts whose nearest training examples include both classes. A high "
+            "share means that training texts the model sees as similar carry either label. In brackets, the same share "
+            "for the other texts of the two classes, to compare.",
+        }
         intro = (
-            "\n".join(f"- {definition}" for definition in definitions)
-            + "\n\nErrors in both directions and shared words suggest that the definitions of the two classes "
-            "overlap; errors in one direction suggest a bias of the model."
+            "\n".join(f"- **{column}**: {meaning}" for column, meaning in legend.items() if column in table)
+            + f"\n\n{'Errors in both directions and shared words' if known else 'Shared words'} suggest that the "
+            "definitions of the two classes overlap."
         )
         examples = {
             str(record["Classes"]): pn.Column(
@@ -910,12 +940,15 @@ class NlpReportBlocks(BaseReportBlocks):
             }
         )
         return title, [
-            f"The smallest edit that changes the prediction, searched on {len(audit)} texts. Removing the one word "
-            "that carries the meaning should change a prediction; removing a word unrelated to the class should not.",
+            f"The fewest words to edit to change the prediction, searched on {len(audit)} texts (−word: the word is "
+            "removed). Predictions should not depend on words unrelated to the class.",
+            "**Share of predictions changed**, by number of words edited. A high share for one word means that "
+            "predictions often depend on a single word.",
             _table(shares),
-            "**Words that change the most predictions**",
+            "**Words that change the most predictions** when edited, alone or with others, and the change of class "
+            "they cause most often.",
             _table(frequent),
-            "**Least expected changes**: through the words found in the most texts",
+            "**Least expected changes**: those caused by the words found in the most texts, which should matter least.",
             _table(examples),
         ]
 
@@ -1014,7 +1047,23 @@ class NlpReportBlocks(BaseReportBlocks):
         table = pd.DataFrame(rows)
         if on_errors.empty:
             table = table.drop(columns="Influence on errors")
-        return title, [_table(table)]
+        legend = [
+            f"**frequent**: among the {n_top} words with the largest total influence, and in at least {min_share:.0%} of "
+            "the texts. The model may rely on how the texts are phrased rather than on what they say.",
+            f"**non-alphabetic**: among the same {n_top} words, with digits, symbols or markup.",
+        ]
+        if not on_errors.empty:
+            legend.append(
+                f"**error-enriched**: at least {error_ratio:g} times more influential in misclassified texts than in "
+                f"correct ones, and in at least {min_error_texts} misclassified texts."
+            )
+        intro = (
+            "Influential words worth checking, though not always a problem:\n\n"
+            + "\n".join(f"- {reason}" for reason in legend)
+            + "\n\n**Influence** is the size of the word's average contribution to the class it affects most"
+            + ("." if on_errors.empty else "; **influence on errors** is the same in misclassified texts only.")
+        )
+        return title, [intro, _table(table)]
 
     @block
     def block_local_examples(
@@ -1055,5 +1104,7 @@ class NlpReportBlocks(BaseReportBlocks):
             return title, ["*No sample matches this selection.*"]
         content = [item for row in rows for item in self._example(row, show_neighbors)]
         if selection == "prototype":
+            kind = "correct predictions" if exp.has_ground_truth else "predictions"
+            content.insert(0, f"For each class, the {kind} with the highest probability ({n} per class).")
             content += _shown_classes_note(min(max_classes, exp.n_classes), exp.n_classes)
         return title, content

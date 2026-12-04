@@ -1,6 +1,7 @@
 """Unit tests for the NLP report runtime and ``NlpExplanation.generate_report``."""
 
 import logging
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -189,6 +190,15 @@ class TestBlocks:
         tabs = column.select(pn.Tabs)[0]
         assert tabs._names == ["All classes", *LABELS]
         assert len(_figures(column)) == 4
+        assert "up to 20 per chart." in _markdown(column)
+
+    def test_word_importance_describes_its_parameters(self):
+        exp = _explanation()
+        text = _markdown(NlpReportBlocks(exp).block_word_importance(n_top=5, min_occurrences=2))
+        assert "up to 5 per chart, among those seen at least 2 times." in text
+        assert "Positive values push toward the class" in text
+        text = _markdown(NlpReportBlocks(replace(exp, is_signed=False)).block_word_importance())
+        assert "Positive values" not in text
 
     def test_single_output_model(self):
         runtime = NlpReportBlocks(_explanation(n_classes=1))
@@ -201,6 +211,10 @@ class TestBlocks:
         column = NlpReportBlocks(_explanation()).block_word_profiles(min_occurrences=2)
         assert column.select(pn.Tabs)[0]._names == ["good", "bad"]
         assert len(_figures(column)) == 2
+        assert "average contribution to each class. Error bars" in _markdown(column)
+        text = _markdown(NlpReportBlocks(_explanation()).block_word_profiles(min_occurrences=2, agg="sum"))
+        assert "total contribution to each class." in text
+        assert "Error bars" not in text
 
     def test_word_profiles_without_frequent_word(self):
         column = NlpReportBlocks(_explanation()).block_word_profiles(min_occurrences=10)
@@ -226,6 +240,9 @@ class TestBlocks:
         text = _markdown(column)
         assert "Sample s1" in text
         assert "Few samples" in text
+        assert "up to 1 of these texts, those with the highest predicted probability." in text
+        text = _markdown(NlpReportBlocks(_explanation(with_prob=False)).block_error_analysis())
+        assert "up to 2 of these texts." in text
 
     def test_error_analysis_without_errors(self):
         exp = _explanation()
@@ -240,6 +257,9 @@ class TestBlocks:
         assert "non-alphabetic" in table.loc["10", "Why it is listed"]
         assert "error-enriched (only on errors)" in table.loc["plot", "Why it is listed"]
         assert table.loc["good", "Pushes toward"] in LABELS
+        text = _markdown(column)
+        assert "in at least 40% of the texts" in text
+        assert "**error-enriched**: at least 2 times more influential in misclassified texts" in text
 
     def test_word_repeated_in_one_error_is_not_error_enriched(self):
         exp = _explanation()
@@ -262,6 +282,7 @@ class TestBlocks:
         table = column.select(pn.pane.DataFrame)[0].object
         assert "Influence on errors" not in table.columns
         assert "plot" not in set(table["Word"])
+        assert "misclassified" not in _markdown(column)
 
     def test_suspicious_words_none_flagged(self):
         column = NlpReportBlocks(_explanation(with_true=False)).block_suspicious_words(n_top=0)
@@ -304,6 +325,12 @@ class TestBlocks:
         assert len(column.select(pn.pane.HTML)) >= 2
         assert _figures(column) == []
 
+    def test_local_examples_most_confident_per_class(self):
+        text = _markdown(NlpReportBlocks(_explanation()).block_local_examples(selection="prototype", n=1))
+        assert "For each class, the correct predictions with the highest probability (1 per class)." in text
+        column = NlpReportBlocks(_explanation(with_true=False)).block_local_examples(selection="prototype", n=1)
+        assert "For each class, the predictions with the highest probability" in _markdown(column)
+
     def test_local_examples_without_probabilities(self):
         column = NlpReportBlocks(_explanation(with_prob=False)).block_local_examples(selection="uncertain")
         assert NO_PROBABILITIES in _markdown(column)
@@ -316,6 +343,17 @@ class TestBlocks:
 
 
 class TestClassOverlap:
+    @pytest.mark.parametrize("kwargs", [{}, {"with_true": False}, {"with_prob": False}])
+    def test_every_column_is_explained(self, kwargs):
+        exp = _explanation(**kwargs)
+        if exp.y_prob is not None:
+            exp = _with_class_probabilities(exp)
+        column = NlpReportBlocks(exp, neighbors=_neighbors(exp)).block_class_overlap()
+        text = _markdown(column)
+        explained = re.findall(r"- \*\*(.+?)\*\*: ", text)
+        assert explained == list(_tables(column)[0].columns[1:])
+        assert ("labelled" in text) == exp.has_ground_truth
+
     def test_contested_texts_are_borderline_or_confused(self):
         exp = _with_class_probabilities(_explanation())
         column = NlpReportBlocks(exp).block_class_overlap(min_occurrences=1)
@@ -355,11 +393,11 @@ class TestClassOverlap:
         table = _tables(column)[0].set_index("Classes")
         # neg/pos is contested on rows 1 and 4; no other text was audited.
         assert table.loc["neg / pos", "Nearest training examples"] == "neg 25%, pos 75%"
-        assert table.loc["neg / pos", "Both labels nearby"] == "50%"
-        assert table.loc["neu / pos", "Both labels nearby"] == "-"
+        assert table.loc["neg / pos", "Near both classes"] == "50%"
+        assert table.loc["neu / pos", "Near both classes"] == "-"
         more = neighbors.iloc[:2].assign(sample=2, text=exp.texts.iloc[2])
         column = NlpReportBlocks(exp, neighbors=pd.concat([neighbors, more])).block_class_overlap()
-        assert _tables(column)[0].set_index("Classes").loc["neg / pos", "Both labels nearby"] == (
+        assert _tables(column)[0].set_index("Classes").loc["neg / pos", "Near both classes"] == (
             "50% (other texts: 100%)"
         )
 
@@ -382,6 +420,7 @@ class TestAudits:
     def test_robustness(self):
         exp = _explanation()
         column = NlpReportBlocks(exp, counterfactuals=_counterfactuals(exp)).block_counterfactual_robustness()
+        assert "searched on 4 texts" in _markdown(column)
         shares, words, examples = _tables(column)
         shares = shares.set_index("Predicted class")
         assert shares.loc["All classes"].tolist() == [4, "50%", "75%"]
@@ -555,7 +594,7 @@ class TestGenerateReport:
             _explanation().generate_report(output)
         assert caplog.records == []
         html_text = output.read_text(encoding="utf-8")
-        for title in ("Model analysis", "Word importance", "Error analysis", "Suspicious words", "Class prototypes"):
+        for title in ("Model analysis", "Word importance", "Error analysis", "Suspicious words", "Most confident"):
             assert title in html_text
 
     def test_audits(self, tmp_path):

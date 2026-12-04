@@ -58,14 +58,20 @@ sections:
           metrics:
             - path: "sklearn.metrics.accuracy_score"
               name: "Accuracy"
+            - path: "sklearn.metrics.precision_score"
+              name: "Precision (macro)"
+              params: {average: macro, zero_division: 0}
+            - path: "sklearn.metrics.recall_score"
+              name: "Recall (macro)"
+              params: {average: macro, zero_division: 0}
             - path: "sklearn.metrics.f1_score"
               name: "F1 (macro)"
               params: {average: macro, zero_division: 0}
 
-      # Calibration, and errors found by checking the least confident predictions.
+      # Calibration, and errors found by checking the predictions with the lowest probability.
       - type: prediction_confidence
         params:
-          title: "Prediction confidence"
+          title: "Predicted probabilities"
 
   - type: group
     params:
@@ -83,7 +89,7 @@ sections:
       - type: word_profiles
         params:
           title: "Word profiles"
-          n_words: 10
+          n_words: 15
 
   # Confusion matrix, then the words and examples behind its most frequent errors, with their
   # nearest training examples when generate_report() received `neighbors`.
@@ -114,23 +120,24 @@ sections:
       title: "Examples"
     blocks:
       # selection: prototype | misclassified | confident | uncertain | first
-      # Each one is a ranking by confidence, not a random sample; ties keep the order of the texts.
+      # Each one is a ranking by predicted probability, not a random sample; ties keep the order of the texts.
       - type: local_examples
         params:
-          title: "Class prototypes"
+          title: "Misclassified"
+          selection: misclassified
+          n: 5
+
+      # `prototype`: the highest probabilities of each class, rather than overall with `confident`.
+      - type: local_examples
+        params:
+          title: "Most confident"
           selection: prototype
           n: 1
           show_neighbors: false
 
       - type: local_examples
         params:
-          title: "Misclassified samples"
-          selection: misclassified
-          n: 5
-
-      - type: local_examples
-        params:
-          title: "Least confident predictions"
+          title: "Least confident"
           selection: uncertain
           n: 5
 

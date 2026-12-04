@@ -87,7 +87,7 @@ def test_plot_errors_found_checks_the_least_confident_first():
         curve.hovertext[0] == "<b>0 texts checked</b><br>0 of 4 errors found<br>Accuracy on the 100 other texts: 96.0%"
     )
     assert curve.hovertext[10] == (
-        "<b>10 texts checked</b> (confidence up to 0.545)<br>3 of 4 errors found"
+        "<b>10 texts checked</b> (predicted probability up to 0.545)<br>3 of 4 errors found"
         "<br>Accuracy on the 90 other texts: 98.9%"
     )
     assert "other texts" not in curve.hovertext[100]
@@ -107,6 +107,7 @@ def test_plot_calibration_matches_counts_to_bins():
     assert curve.x == pytest.approx([57.5, 85, 290 / 3])
     assert curve.y == pytest.approx([50, 100, 200 / 3])
     assert [text.split("<br>")[0] for text in curve.hovertext] == ["<b>2 texts</b>", "<b>1 texts</b>", "<b>3 texts</b>"]
+    assert list(curve.text) == ["2", "1", "3"]
     assert curve.marker.size[2] > curve.marker.size[0] > curve.marker.size[1]
 
 
