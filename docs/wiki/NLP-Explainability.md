@@ -23,6 +23,7 @@ a prediction (counterfactuals).
 - [Counterfactual generators](#counterfactual-generators)
 - [Diagnostics: label noise & label probe](#diagnostics-label-noise--label-probe)
 - [The webapp](#the-webapp)
+- [The report](#the-report)
 - [Where to go next](#where-to-go-next)
 - [Known limitations](#known-limitations)
 
@@ -43,7 +44,7 @@ which pulls in `torch`, `transformers`, `datasets`, `sentence-transformers`, `se
 `protobuf`, `captum`, `pacmap`.
 
 The `nlp_lime` backend needs `lime`, which is its own extra rather than bundled into `nlp` (it's also
-usable with tabular data, via `LimeBackend`).
+usable with tabular data, via `LimeBackend`). [The report](#the-report) needs the `report` extra.
 
 ## Why a separate stack
 
@@ -108,6 +109,7 @@ NlpExplainer.run_app(explanation) -> NlpWebApp # Dash app; What-if Lab panels on
 | `shapash/explainer/nlp_explanation.py` | `NlpExplanation` — the returned artifact, + `.plot` |
 | `shapash/explainer/interactive.py` | `InteractiveEngine` — the "live compute" protocol |
 | `shapash/webapp/nlp_app.py` + `nlp_components/` | `NlpWebApp` — capability-gated Dash panels |
+| `shapash/report/nlp_blocks.py` | `NlpReportBlocks` — blocks of the HTML report, laid out by `assets/default_nlp_report.yml` |
 
 A model only needs to satisfy the capabilities a given feature requires — e.g. `AblationFlipGenerator`
 works on prediction-only models (`SupportsTokenization` only), while `HotFlipGenerator` and the Captum
@@ -366,6 +368,95 @@ Panels in `shapash/webapp/nlp_components/`:
 satisfied — data-derived capabilities survive a reloaded snapshot, `engine:*` ones require a live
 `engine`. This is why the What-if Lab disappears entirely on a `NlpExplanation.load()`-only snapshot
 (`engine=None`), and why e.g. `AblationFlipGenerator`-only setups don't advertise `model:gradients`.
+
+## The report
+
+`explanation.generate_report("report.html")` writes a standalone HTML document about the whole batch, to
+share or archive. The webapp is for exploring, one selection or one text at a time; the report gives the
+overall picture. It needs the `report` extra, but no model, so it also works on a reloaded `.xpl`.
+
+```python
+xpl.fit(train_texts, y=train_labels)  # only needed by neighbor_audit
+explanation = xpl.explain(texts, y=labels)
+
+explanation.generate_report(
+    "report.html",
+    counterfactuals=xpl.counterfactual_audit(explanation),  # optional: robustness
+    neighbors=xpl.neighbor_audit(explanation),  # optional: nearest training examples
+)
+```
+
+The two audits are the parts that run the model. They return plain DataFrames, so they can be computed once
+and saved. Anything missing (audit, ground truth, probabilities) is replaced by a note in the report.
+
+Word importance, word profiles, the confusion matrix with the words behind each type of error, and the
+highlighted examples are the same views as in the webapp. The sections below exist only in the report.
+
+| Section | Question it answers | Needs |
+|---|---|---|
+| Dataset analysis | How long are the texts, and are the predicted classes distributed like the true ones? | ground truth for the comparison |
+| Metrics | Accuracy and macro precision, recall and F1; any `metric(y_true, y_pred)` function can be added | ground truth |
+| Predicted probabilities | Can the probabilities be trusted? | ground truth, probabilities |
+| Training examples nearest to the errors | Do the errors look like training texts of the wrong class? | ground truth, `neighbors` |
+| Class overlap | Which classes does the model struggle to tell apart? | several classes, and ground truth or probabilities |
+| Robustness | How few words change a prediction? | `counterfactuals` |
+| Suspicious words | Does the model rely on words it should not? | ground truth for one of the rules |
+
+**Predicted probabilities.** The calibration chart groups the texts by the probability of their predicted
+class and compares it with the share of correct predictions. The second chart shows how many errors are
+found by checking predictions by hand, starting with the lowest probabilities: it helps to choose a
+threshold below which a person should check.
+
+**Training examples nearest to the errors.** For each misclassified text, the labels of the most similar
+training examples. When they all carry the predicted label, the text looks like that class to the model, and
+the label of the text or of these examples may be worth checking. Similarity is measured in the model's own
+representation, so neighbours tend to share the predicted label: they explain a prediction, they do not
+confirm it.
+
+**Class overlap.** A text is *contested* between two classes when they are its two most probable ones and
+close to each other (*borderline*, less than `margin` apart), or when it is labelled with one and predicted as
+the other. The pairs with the largest share of contested texts are listed with their errors in each direction,
+the words pushing toward both classes and, with `neighbors`, how often training examples of both classes lie
+next to the contested texts. Errors in both directions and shared words suggest that the definitions of the
+two classes overlap.
+
+**Robustness.** `counterfactual_audit` draws texts at random (100 by default, with a fixed seed) and searches
+for the fewest words to remove (3 at most by default) to change each prediction, with the
+[generators](#counterfactual-generators) that the What-if Lab runs on one text. The report shows:
+
+- the share of predictions changed by editing one word, up to two, and so on, per predicted class;
+- the words that change the most predictions, with the number of texts that contain them;
+- the least expected changes: those caused by words found in many texts, which should matter least.
+
+A prediction that changes when its only meaningful word is removed is normal; one that hangs on a word
+unrelated to the class is not. The search only tries the most promising words, so an unchanged prediction means
+that no edit was found, not that none exists.
+
+**Suspicious words.** Influential words worth checking, though not always a problem. The rules use frequencies
+and characters rather than word lists, so they work in any language:
+
+- *frequent*: among the words with the largest total influence, and in at least 30% of the texts (`min_share`).
+  The model may rely on how the texts are phrased rather than on what they say;
+- *non-alphabetic*: among the same words, with digits, symbols or markup;
+- *error-enriched*: at least 2 times (`error_ratio`) more influential in misclassified texts than in correct
+  ones, and in at least 3 misclassified texts (`min_error_texts`).
+
+**Customizing.** The layout is a YAML file, as for the tabular report. Copy the default one, change the sections
+and their parameters, and pass it as `yaml_path`:
+
+```python
+from shapash.report import ReportTemplate, export_report_yml
+
+export_report_yml(ReportTemplate.DEFAULT_NLP, "my_report.yml")
+explanation.generate_report("report.html", yaml_path="my_report.yml")
+```
+
+To add a block, subclass `NlpReportBlocks` with a `block_<type>` method and pass an instance as
+`block_instance`.
+
+**Reproducibility.** The same explanation and audits give the same content: examples are ranked by predicted
+probability, not drawn at random. LIME samples perturbations, so its explanations only repeat with
+`NlpLimeBackend(explainer_args={"random_state": 0})`.
 
 ## Where to go next
 
