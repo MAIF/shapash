@@ -3,9 +3,11 @@
 import unittest
 
 import pandas as pd
+from dash import dcc
 
 from shapash.compute.diagnostics.label_noise import LabelIssue
 from shapash.compute.diagnostics.label_probe import ProbeVerdict
+from shapash.style.style_utils import resolve_nlp_theme
 from shapash.webapp.nlp_components import LabelNoiseComponent
 
 from tests.unit_tests.webapp.nlp_components._shared import _PROBE_CORPUS, FakeEngine, _ctx
@@ -15,13 +17,13 @@ class TestLabelNoiseComponent(unittest.TestCase):
     """Drive the panel's renderer and callbacks directly, without the app shell."""
 
     @staticmethod
-    def _register(**kwargs):
+    def _register(theme=None, **kwargs):
         import dash
 
         engine = FakeEngine(can_edit=True, can_cf=False, has_labels=True, **kwargs)
         explanation = engine.to_explanation()
         app = dash.Dash(__name__)
-        comp = LabelNoiseComponent()
+        comp = LabelNoiseComponent(theme) if theme else LabelNoiseComponent()
         comp.register_callbacks(
             app, _ctx(explanation, engine), {"apply": "whatif-apply-store", "current": "current-datapoint"}
         )
@@ -41,6 +43,13 @@ class TestLabelNoiseComponent(unittest.TestCase):
         children, indices = detect(1, 50, "self_confidence")
         self.assertEqual(indices, [0])  # sample 0 is labelled neg but confidently predicted pos
         self.assertIsNotNone(children)
+
+    def test_noise_matrix_follows_the_theme_colorscale(self):
+        theme = resolve_nlp_theme(colors_dict={"confusion_matrix_colorscale": ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]})
+        app, _ = self._register(theme=theme)
+        children, _ = self._callback(app, "label-noise-results")(1, 50, "self_confidence")
+        graph = next(c for c in children.children if isinstance(c, dcc.Graph))
+        self.assertEqual([color for _, color in graph.figure.data[1].colorscale], ["rgb(1, 2, 3)", "rgb(4, 5, 6)"])
 
     def test_detect_forwards_the_controls_to_the_engine(self):
         app, engine = self._register()

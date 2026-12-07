@@ -508,7 +508,7 @@ class NlpWebApp:
                 DataEditorComponent(theme=self._theme),
                 CounterfactualComponent(),
                 SimilarExamplesComponent(),
-                LabelNoiseComponent(),
+                LabelNoiseComponent(theme=self._theme),
                 ErrorAnalysisComponent(theme=self._theme),
                 WordProfileComponent(theme=self._theme),
                 WordImportanceComponent(theme=self._theme),

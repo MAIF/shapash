@@ -49,6 +49,7 @@ from dash.exceptions import PreventUpdate
 
 from shapash.compute.diagnostics.label_noise import LabelIssue, LabelNoiseReport
 from shapash.plots.plot_noise_matrix import plot_noise_matrix
+from shapash.style.style_utils import DEFAULT_NLP_THEME, NlpTheme
 from shapash.webapp.nlp_components.base import CAP_LABELS, AppContext, WebappComponent
 from shapash.webapp.nlp_components.datapoint import pack_datapoint
 
@@ -71,6 +72,9 @@ class LabelNoiseComponent(WebappComponent):
     scope = "global"
     # Data-only: no engine capability, so this also mounts on a snapshot explainer.
     requires = frozenset({CAP_LABELS})
+
+    def __init__(self, theme: NlpTheme = DEFAULT_NLP_THEME) -> None:
+        self._theme = theme
 
     def layout(self, ctx: AppContext) -> html.Div:
         """Return the panel: detection controls over an initially empty results area."""
@@ -166,7 +170,7 @@ class LabelNoiseComponent(WebappComponent):
                     "No label issues detected — every label is consistent with the model's confident predictions.",
                     className="text-muted",
                 ), []
-            return _report_view(report, self.id), [issue.index for issue in report.issues]
+            return _report_view(report, self.id, self._theme.confusion_scale), [issue.index for issue in report.issues]
 
         # Inspect: the sample is already in the compiled batch, so it packs straight from the stored
         # contributions — no explain_text round-trip, unlike the counterfactual/similar panels whose
@@ -202,14 +206,14 @@ class LabelNoiseComponent(WebappComponent):
             )
 
 
-def _report_view(report: LabelNoiseReport, component_id: str) -> html.Div:
+def _report_view(report: LabelNoiseReport, component_id: str, colorscale: tuple[str, ...]) -> html.Div:
     """Assemble the summary line, the noise-matrix heatmap and the ranked issue table."""
     rate = report.noise_rate
     summary = (
         f"Estimated {rate:.1%} of {report.n_samples} labels are wrong "
         f"({report.n_issues} flagged, showing {len(report.issues)})."
     )
-    fig = plot_noise_matrix(report.noise_matrix, report.label_names, title="")
+    fig = plot_noise_matrix(report.noise_matrix, report.label_names, title="", colorscale=colorscale)
     # Let the container height drive size — this panel is only half a column tall.
     fig.layout.width = None
     fig.layout.height = None
@@ -218,7 +222,7 @@ def _report_view(report: LabelNoiseReport, component_id: str) -> html.Div:
             html.Div(summary, className="small fw-bold mb-1"),
             html.Small(
                 "Rows are the given label, columns the class the model points to instead. "
-                "The diagonal (correctly labelled) is blanked so the off-diagonal noise stays visible. "
+                "The diagonal (correctly labelled) is greyed so the off-diagonal noise gets the whole colour scale. "
                 "⚠ in the Corpus column marks rows an independent classifier says are model errors, "
                 "not label errors.",
                 className="text-muted d-block mb-2",
