@@ -505,7 +505,7 @@ class NlpWebApp:
             for comp in (
                 SentenceHighlightComponent(default_local_class, theme=self._theme),
                 WaterfallComponent(theme=self._theme),
-                DataEditorComponent(),
+                DataEditorComponent(theme=self._theme),
                 CounterfactualComponent(),
                 SimilarExamplesComponent(),
                 LabelNoiseComponent(),
