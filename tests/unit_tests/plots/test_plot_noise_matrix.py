@@ -48,9 +48,23 @@ class TestPlotNoiseMatrix(unittest.TestCase):
         self.assertEqual(len(fig.data), 1)
         np.testing.assert_allclose(np.diag(np.asarray(fig.data[0].z)), [0.50, 0.30, 0.14])
 
+    def test_normalize_given_reads_per_label(self):
+        # Row A: 0.50 clean + 0.05 noisy → 91% of A labels are clean, 9% are probably B.
+        fig = plot_noise_matrix(self.joint, self.labels, normalize="given")
+        correct, noise = (np.asarray(t.z) for t in fig.data)
+        np.testing.assert_allclose(np.nansum(correct, axis=1) + np.nansum(noise, axis=1), [1.0, 1.0, 1.0])
+        self.assertAlmostEqual(noise[0][1], 0.05 / 0.55)
+        self.assertIn("% of label", fig.data[1].colorbar.title.text)
+
+    def test_normalize_given_handles_an_empty_row_without_nan(self):
+        joint = np.array([[0.6, 0.1], [0.0, 0.0]])
+        z = np.asarray(plot_noise_matrix(joint, ["A", "B"], normalize="given", emphasize_off_diagonal=False).data[0].z)
+        self.assertFalse(np.isnan(z).any())
+
     def test_does_not_mutate_the_callers_matrix(self):
         original = self.joint.copy()
         plot_noise_matrix(self.joint, self.labels)
+        plot_noise_matrix(self.joint, self.labels, normalize="given")
         np.testing.assert_array_equal(self.joint, original)
 
     def test_axes_name_the_label_semantics_not_the_prediction(self):

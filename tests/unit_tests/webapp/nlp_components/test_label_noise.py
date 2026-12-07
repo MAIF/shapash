@@ -40,16 +40,32 @@ class TestLabelNoiseComponent(unittest.TestCase):
     def test_detect_returns_a_view_and_the_flagged_indices(self):
         app, _ = self._register()
         detect = self._callback(app, "label-noise-results")
-        children, indices = detect(1, 50, "self_confidence")
+        children, indices, _ = detect(1, 50, "self_confidence")
         self.assertEqual(indices, [0])  # sample 0 is labelled neg but confidently predicted pos
         self.assertIsNotNone(children)
 
     def test_noise_matrix_follows_the_theme_colorscale(self):
         theme = resolve_nlp_theme(colors_dict={"confusion_matrix_colorscale": ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]})
         app, _ = self._register(theme=theme)
-        children, _ = self._callback(app, "label-noise-results")(1, 50, "self_confidence")
+        children, _, _ = self._callback(app, "label-noise-results")(1, 50, "self_confidence")
         graph = next(c for c in children.children if isinstance(c, dcc.Graph))
         self.assertEqual([color for _, color in graph.figure.data[1].colorscale], ["rgb(1, 2, 3)", "rgb(4, 5, 6)"])
+
+    def test_normalize_toggle_redraws_the_matrix_per_label(self):
+        app, _ = self._register()
+        _, _, matrix = self._callback(app, "label-noise-results")(1, 50, "self_confidence")
+        renormalize = self._callback(app, 'label-noise-matrix"}.figure')
+        (fig,) = renormalize(["given"], matrix)
+        self.assertIn("% of label", fig.data[1].colorbar.title.text)
+        (fig,) = renormalize(["corpus"], matrix)
+        self.assertIn("% of corpus", fig.data[1].colorbar.title.text)
+
+    def test_normalize_toggle_does_nothing_without_a_report(self):
+        from dash.exceptions import PreventUpdate
+
+        renormalize = self._callback(self._register()[0], 'label-noise-matrix"}.figure')
+        with self.assertRaises(PreventUpdate):
+            renormalize(["given"], None)
 
     def test_detect_forwards_the_controls_to_the_engine(self):
         app, engine = self._register()
@@ -66,7 +82,7 @@ class TestLabelNoiseComponent(unittest.TestCase):
     def test_detect_renders_the_corpus_column_when_a_probe_corpus_is_bound(self):
         app, _ = self._register(probe_corpus=_PROBE_CORPUS)
         detect = self._callback(app, "label-noise-results")
-        children, _ = detect(1, 50, "self_confidence")
+        children, _, _ = detect(1, 50, "self_confidence")
         table = children.children[-1]
         headers = [th.children for th in table.children[0].children.children]
         self.assertEqual(headers, ["Score", "Given", "Probably", "Corpus", "Text", ""])
@@ -78,7 +94,7 @@ class TestLabelNoiseComponent(unittest.TestCase):
     def test_detect_omits_the_corpus_column_without_a_probe_corpus(self):
         app, _ = self._register()
         detect = self._callback(app, "label-noise-results")
-        children, _ = detect(1, 50, "self_confidence")
+        children, _, _ = detect(1, 50, "self_confidence")
         table = children.children[-1]
         headers = [th.children for th in table.children[0].children.children]
         self.assertNotIn("Corpus", headers)
@@ -97,7 +113,7 @@ class TestLabelNoiseComponent(unittest.TestCase):
         engine.y_prob = pd.DataFrame({"neg": [0.1, 0.9], "pos": [0.9, 0.1]}, index=pd.RangeIndex(2))
         engine.y_true = pd.Series(["pos", "neg"], index=pd.RangeIndex(2), name="ground_truth")
         detect = self._callback(app, "label-noise-results")
-        children, indices = detect(1, 50, "self_confidence")
+        children, indices, _ = detect(1, 50, "self_confidence")
         self.assertEqual(indices, [])
         self.assertIn("No label issues detected", children.children)
 

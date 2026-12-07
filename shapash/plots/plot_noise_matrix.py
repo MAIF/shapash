@@ -27,6 +27,7 @@ from shapash.style.style_utils import DEFAULT_NLP_THEME
 def plot_noise_matrix(
     noise_matrix: np.ndarray,
     labels: list[str],
+    normalize: str | None = None,
     title: str = "Estimated label noise",
     width: int | None = None,
     height: int | None = None,
@@ -43,6 +44,11 @@ def plot_noise_matrix(
         ``j`` — :attr:`~shapash.compute.diagnostics.label_noise.LabelNoiseReport.noise_matrix`.
     labels : list of str
         Class display names, ordered to match the rows/columns.
+    normalize : {None, "given"}, optional
+        If ``"given"``, divide each row by its sum so a cell reads as the fraction of samples
+        *labelled* ``i`` that are probably ``j``, and the diagonal as each label's clean rate. If
+        ``None`` (default), show fractions of the whole corpus, where the diagonal mostly reflects
+        class size.
     title : str
         Figure title.
     width : int, optional
@@ -69,17 +75,25 @@ def plot_noise_matrix(
         colorscale = DEFAULT_NLP_THEME.confusion_scale
     emphasize = emphasize_off_diagonal and n > 1
 
+    if normalize == "given":
+        row_sums = joint.sum(axis=1, keepdims=True)
+        # Guard against a label no sample carries (row sum 0) producing NaNs.
+        joint = np.divide(joint, row_sums, out=np.zeros_like(joint), where=row_sums != 0)
+        unit, hover = "% of label", "%{z:.1%} of '%{y}' labels"
+    else:
+        unit, hover = "% of corpus", "%{z:.2%} of corpus"
+
     text = np.array([[f"{v:.1%}" for v in row] for row in joint])
     fig = go.Figure(
         _matrix_heatmaps(
             joint,
             text,
             colorscale,
-            dict(title="noise<br>(% of corpus)" if emphasize else "% of corpus", tickformat=".1%"),
+            dict(title=f"noise<br>({unit})" if emphasize else unit, tickformat=".1%"),
             emphasize,
             x=labels,
             y=labels,
-            hovertemplate="labelled: %{y}<br>probably: %{x}<br>%{z:.2%} of corpus<extra></extra>",
+            hovertemplate=f"labelled: %{{y}}<br>probably: %{{x}}<br>{hover}<extra></extra>",
         )
     )
 
