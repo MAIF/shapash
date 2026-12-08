@@ -60,3 +60,9 @@ class TestDataEditorComponentCallbacks(unittest.TestCase):
             predict(1, "")
         with self.assertRaises(PreventUpdate):
             predict(1, "   ")
+
+    def test_predict_bars_follow_the_theme_positive_color(self):
+        engine = FakeEngine(can_edit=True, can_cf=False)
+        app = NlpWebApp(engine.to_explanation(), engine=engine, colors_dict={"nlp_xpl_positive": "rgb(1, 2, 3)"})
+        fig, _, _ = _callback(app, "data-editor-prob.figure")(1, "i am happy")
+        self.assertEqual(fig.data[0].marker.color, "rgb(1, 2, 3)")

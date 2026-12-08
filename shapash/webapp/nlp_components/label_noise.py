@@ -44,11 +44,14 @@ The Corpus check column self-disables when no labelled reference corpus is bound
 from __future__ import annotations
 
 import dash_bootstrap_components as dbc
+import numpy as np
+import plotly.graph_objs as go
 from dash import ALL, Dash, Input, Output, State, callback_context, dcc, html
 from dash.exceptions import PreventUpdate
 
 from shapash.compute.diagnostics.label_noise import LabelIssue, LabelNoiseReport
 from shapash.plots.plot_noise_matrix import plot_noise_matrix
+from shapash.style.style_utils import DEFAULT_NLP_THEME, NlpTheme
 from shapash.webapp.nlp_components.base import CAP_LABELS, AppContext, WebappComponent
 from shapash.webapp.nlp_components.datapoint import pack_datapoint
 
@@ -63,6 +66,12 @@ _SCORE_OPTIONS: list[dcc.Dropdown.Options] = [
 ]
 
 
+_NORMALIZE_OPTIONS: list[dcc.RadioItems.Options] = [
+    {"label": " % of corpus", "value": "corpus"},
+    {"label": " % of label", "value": "given"},
+]
+
+
 class LabelNoiseComponent(WebappComponent):
     """Ranked probably-mislabelled samples plus an estimated noise matrix (confident learning)."""
 
@@ -71,6 +80,9 @@ class LabelNoiseComponent(WebappComponent):
     scope = "global"
     # Data-only: no engine capability, so this also mounts on a snapshot explainer.
     requires = frozenset({CAP_LABELS})
+
+    def __init__(self, theme: NlpTheme = DEFAULT_NLP_THEME) -> None:
+        self._theme = theme
 
     def layout(self, ctx: AppContext) -> html.Div:
         """Return the panel: detection controls over an initially empty results area."""
@@ -130,43 +142,71 @@ class LabelNoiseComponent(WebappComponent):
                 dcc.Loading(html.Div(id=f"{self.id}-results")),
                 # Positional indices of the displayed rows, so an Inspect click resolves to a sample.
                 dcc.Store(id=f"{self.id}-store", data=[]),
+                # The report's noise matrix, so the normalize toggle can redraw it without re-detecting.
+                dcc.Store(id=f"{self.id}-matrix-store", data=None),
             ],
             style=_CARD_STYLE,
         )
 
     def register_callbacks(self, app: Dash, ctx: AppContext, stores: dict[str, str]) -> None:
-        """Run detection on demand; wire each row's Inspect into the shared current datapoint."""
+        """Run detection on demand, redraw the matrix on toggle, wire each row's Inspect into the current datapoint."""
         explanation, engine = ctx.explanation, ctx.engine
         current_store = stores["current"]
+        colorscale = self._theme.confusion_scale
 
         @app.callback(
             Output(f"{self.id}-results", "children"),
             Output(f"{self.id}-store", "data"),
+            Output(f"{self.id}-matrix-store", "data"),
             Input(f"{self.id}-detect-btn", "n_clicks"),
             State(f"{self.id}-top-n", "value"),
             State(f"{self.id}-score", "value"),
         )
-        def detect(n_clicks: int | None, top_n: int | None, score: str | None) -> tuple[html.Div, list[int]]:
+        def detect(
+            n_clicks: int | None, top_n: int | None, score: str | None
+        ) -> tuple[html.Div, list[int], dict | None]:
             if not n_clicks:
                 raise PreventUpdate
             if engine is None:
                 # See the module docstring: detect_label_noise lives on the live engine for now,
                 # so a loaded snapshot (no engine) cannot run it yet.
-                return html.Div(
-                    "Label-noise detection needs a live explainer — unavailable on a loaded snapshot.",
-                    className="text-muted",
-                ), []
+                return (
+                    html.Div(
+                        "Label-noise detection needs a live explainer — unavailable on a loaded snapshot.",
+                        className="text-muted",
+                    ),
+                    [],
+                    None,
+                )
             report = engine.detect_label_noise(
                 explanation,
                 top_n=int(top_n) if top_n else _DEFAULT_TOP_N,
                 score=score or _DEFAULT_SCORE,
             )
             if not report.issues:
-                return html.Div(
-                    "No label issues detected — every label is consistent with the model's confident predictions.",
-                    className="text-muted",
-                ), []
-            return _report_view(report, self.id), [issue.index for issue in report.issues]
+                return (
+                    html.Div(
+                        "No label issues detected — every label is consistent with the model's confident predictions.",
+                        className="text-muted",
+                    ),
+                    [],
+                    None,
+                )
+            matrix = {"matrix": report.noise_matrix.tolist(), "labels": report.label_names}
+            return _report_view(report, self.id, colorscale), [issue.index for issue in report.issues], matrix
+
+        # The toggle and graph are rendered by detect(), hence the pattern-matching ids: a plain id
+        # absent from the initial layout would fail Dash's callback validation.
+        @app.callback(
+            Output({"type": f"{self.id}-matrix", "index": ALL}, "figure"),
+            Input({"type": f"{self.id}-normalize", "index": ALL}, "value"),
+            State(f"{self.id}-matrix-store", "data"),
+            prevent_initial_call=True,
+        )
+        def renormalize(values: list[str], data: dict | None) -> list[go.Figure]:
+            if not values or not data:
+                raise PreventUpdate
+            return [_noise_figure(np.asarray(data["matrix"]), data["labels"], v, colorscale) for v in values]
 
         # Inspect: the sample is already in the compiled batch, so it packs straight from the stored
         # contributions — no explain_text round-trip, unlike the counterfactual/similar panels whose
@@ -202,31 +242,57 @@ class LabelNoiseComponent(WebappComponent):
             )
 
 
-def _report_view(report: LabelNoiseReport, component_id: str) -> html.Div:
+def _report_view(report: LabelNoiseReport, component_id: str, colorscale: tuple[str, ...]) -> html.Div:
     """Assemble the summary line, the noise-matrix heatmap and the ranked issue table."""
     rate = report.noise_rate
     summary = (
         f"Estimated {rate:.1%} of {report.n_samples} labels are wrong "
         f"({report.n_issues} flagged, showing {len(report.issues)})."
     )
-    fig = plot_noise_matrix(report.noise_matrix, report.label_names, title="")
-    # Let the container height drive size — this panel is only half a column tall.
-    fig.layout.width = None
-    fig.layout.height = None
     return html.Div(
         [
-            html.Div(summary, className="small fw-bold mb-1"),
+            html.Div(
+                [
+                    html.Div(summary, className="small fw-bold"),
+                    dcc.RadioItems(
+                        id={"type": f"{component_id}-normalize", "index": 0},
+                        options=_NORMALIZE_OPTIONS,
+                        value="corpus",
+                        inline=True,
+                        inputStyle={"marginRight": "4px"},
+                        labelStyle={"marginRight": "12px"},
+                        className="small",
+                    ),
+                ],
+                className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1",
+            ),
             html.Small(
                 "Rows are the given label, columns the class the model points to instead. "
-                "The diagonal (correctly labelled) is blanked so the off-diagonal noise stays visible. "
+                "The diagonal (correctly labelled) is greyed so the off-diagonal noise gets the whole colour scale. "
                 "⚠ in the Corpus column marks rows an independent classifier says are model errors, "
                 "not label errors.",
                 className="text-muted d-block mb-2",
             ),
-            dcc.Graph(figure=fig, config={"displayModeBar": False}, style={"height": "320px"}),
+            dcc.Graph(
+                id={"type": f"{component_id}-matrix", "index": 0},
+                figure=_noise_figure(report.noise_matrix, report.label_names, "corpus", colorscale),
+                config={"displayModeBar": False},
+                style={"height": "320px"},
+            ),
             _issues_table(report.issues, component_id),
         ]
     )
+
+
+def _noise_figure(matrix: np.ndarray, labels: list[str], normalize: str, colorscale: tuple[str, ...]) -> go.Figure:
+    """The noise-matrix heatmap sized by its container, per corpus (``"corpus"``) or per label (``"given"``)."""
+    fig = plot_noise_matrix(
+        matrix, labels, normalize="given" if normalize == "given" else None, title="", colorscale=colorscale
+    )
+    # Let the container height drive size — this panel is only half a column tall.
+    fig.layout.width = None
+    fig.layout.height = None
+    return fig
 
 
 def _issues_table(issues: list[LabelIssue], component_id: str) -> dbc.Table:
