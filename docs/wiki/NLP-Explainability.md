@@ -175,6 +175,8 @@ NlpExplainer(
 
 - `model` — a HF `pipeline`, a `TextModel` instance, or any callable. A HF pipeline is auto-wrapped as
   `HFPipelineModel`; anything else that isn't a `TextModel` disables the model-layer-dependent features.
+- `label_names` — class names in the order of the model's output columns. Only needed for a model that
+  does not know them; otherwise leave it out, as anything but the model's own list raises `ValueError`.
 - `backend` — the explanation method and its settings, e.g. `NlpShapBackend(output_space="logit")` or
   `NlpLimeBackend(explainer_compute_args={"num_samples": 3000})`; defaults to `NlpShapBackend()`. A
   backend holds settings only: the explainer binds a fresh copy of it to `model` and `label_names`
