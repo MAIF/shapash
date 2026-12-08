@@ -871,11 +871,11 @@ class TestWordImportanceRanking(unittest.TestCase):
     def test_plotter_labels_the_axis_for_the_statistic(self):
         self.assertEqual(
             self.explanation.plot.word_importance(label_idx=0, rank_by="sum").layout.xaxis.title.text,
-            "Total SHAP contribution",
+            "Total contribution",
         )
         self.assertEqual(
             self.explanation.plot.word_importance(label_idx=0).layout.xaxis.title.text,
-            "Mean SHAP contribution",
+            "Mean contribution",
         )
 
     def test_plotter_hover_counts_match_the_scope_it_ranked(self):
@@ -968,7 +968,7 @@ class TestWordImportanceAcrossClasses(unittest.TestCase):
     def test_plotter_titles_and_labels_the_cross_class_view(self):
         fig = _word_profile_explanation().plot.word_importance(label_idx=None)
         self.assertEqual(fig.layout.title.text, "Word importance — all classes")
-        self.assertEqual(fig.layout.xaxis.title.text, "Largest |mean SHAP| across classes")
+        self.assertEqual(fig.layout.xaxis.title.text, "Largest |mean contribution| across classes")
 
 
 class TestWordImportanceReadability(unittest.TestCase):
@@ -1033,8 +1033,8 @@ class TestWordImportanceHover(unittest.TestCase):
     def test_hover_names_the_statistic_on_the_axis(self):
         # The axis title scrolls off a long chart; the hover is where the reader can still check
         # whether they are looking at a mean or a total.
-        fig = plot_word_importance(self.imp, x_title="Total SHAP contribution")
-        self.assertIn("Total SHAP contribution: %{x:.4f}", fig.data[0].hovertemplate)
+        fig = plot_word_importance(self.imp, x_title="Total contribution")
+        self.assertIn("Total contribution: %{x:.4f}", fig.data[0].hovertemplate)
 
     def test_counts_are_reversed_with_the_bars(self):
         fig = plot_word_importance(self.imp, counts={"a": 12, "b": 3})

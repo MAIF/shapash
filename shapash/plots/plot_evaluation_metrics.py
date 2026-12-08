@@ -5,6 +5,7 @@ import pandas as pd
 from plotly import graph_objs as go
 from plotly.offline import plot
 from plotly.subplots import make_subplots
+from sklearn.calibration import calibration_curve
 from sklearn.neighbors import KernelDensity
 
 from shapash.style.style_utils import define_style, get_palette
@@ -249,6 +250,154 @@ def plot_lift_curve(
         plot(fig, filename=file_name, auto_open=auto_open)
 
     return fig
+
+
+def _plot_against_diagonal(
+    curve: go.Scatter, diagonal_name: str, title: str, xaxis: str, yaxis: str, style_dict: dict[str, Any], height: int
+) -> go.Figure:
+    """Draw a curve in percent on both axes, with the diagonal as its reference."""
+    diagonal = go.Scatter(
+        x=[0, 100],
+        y=[0, 100],
+        mode="lines",
+        name=diagonal_name,
+        line={"color": "rgb(150, 150, 150)", "dash": "dot", "width": 2},
+        hoverinfo="skip",
+    )
+    curve.update(line={"color": style_dict["lift_curve_colors"]["curve"], "width": 2}, hoverinfo="text")
+    fig = go.Figure([curve, diagonal])
+    fig.update_layout(
+        template="none",
+        height=height,
+        # On the left: plotly's toolbar covers a centred title on a half-width figure.
+        title=style_dict["dict_title"]
+        | {"text": title, "x": 0, "xref": "paper", "xanchor": "left", "y": 0.95, "font": {"size": 16}},
+        xaxis_title=style_dict["dict_xaxis"] | {"text": xaxis},
+        yaxis_title=style_dict["dict_yaxis"] | {"text": yaxis},
+        hovermode="closest",
+        legend={"orientation": "h", "x": 0, "y": 1.02, "yanchor": "bottom"},
+        margin={"l": 60, "r": 20, "t": 80, "b": 60},
+    )
+    fig.update_xaxes(range=[0, 103], gridcolor="rgb(235, 235, 235)", automargin=True)
+    fig.update_yaxes(range=[0, 105], gridcolor="rgb(235, 235, 235)", automargin=True)
+    return fig
+
+
+def plot_calibration(
+    confidence: np.ndarray, correct: np.ndarray, style_dict: dict[str, Any], n_bins: int = 10, height: int = 450
+) -> go.Figure:
+    """
+    Plot the accuracy of the predictions against their predicted probability.
+
+    Parameters
+    ----------
+    confidence : numpy.ndarray
+        Probability of the predicted class, per sample.
+    correct : numpy.ndarray
+        Whether each prediction is right (boolean).
+    style_dict : dict
+        Dictionary containing style settings used in Shapash plots.
+    n_bins : int, optional
+        Number of probability ranges of equal width between 0 and 1. Empty ones are not drawn.
+    height : int, optional
+        Plotly figure height.
+
+    Returns
+    -------
+    go.Figure
+        One point per range, with its number of samples, and the diagonal of a perfect calibration.
+    """
+    confidence = np.clip(confidence, 0, 1)  # a float32 softmax can exceed 1 by rounding
+    accuracy, mean_confidence = calibration_curve(correct.astype(int), confidence, n_bins=n_bins)
+    # calibration_curve() does not return the size of its bins: same edges, right side included.
+    counts = np.bincount(np.searchsorted(np.linspace(0, 1, n_bins + 1)[1:-1], confidence))
+    counts = counts[counts > 0]
+    curve = go.Scatter(
+        x=100 * mean_confidence,
+        y=100 * accuracy,
+        mode="markers+text",
+        name="Model",
+        marker={"size": 6 + 12 * np.sqrt(counts / counts.max())},
+        text=[f"{count:,}" for count in counts],
+        textposition="top center",
+        cliponaxis=False,
+        hovertext=[
+            f"<b>{count} texts</b><br>Mean predicted probability: {prob:.1%}<br>Accuracy: {acc:.1%}"
+            for count, prob, acc in zip(counts, mean_confidence, accuracy, strict=True)
+        ],
+    )
+    return _plot_against_diagonal(
+        curve,
+        "Perfect calibration",
+        "Calibration",
+        "Mean predicted probability (%)",
+        "Accuracy (%)",
+        style_dict,
+        height,
+    )
+
+
+def plot_errors_found(
+    confidence: np.ndarray, correct: np.ndarray, style_dict: dict[str, Any], height: int = 450
+) -> go.Figure:
+    """
+    Plot the share of errors found by checking predictions by hand, the lowest predicted probabilities first.
+
+    Parameters
+    ----------
+    confidence : numpy.ndarray
+        Probability of the predicted class, per sample.
+    correct : numpy.ndarray
+        Whether each prediction is right (boolean). At least one has to be wrong.
+    style_dict : dict
+        Dictionary containing style settings used in Shapash plots.
+    height : int, optional
+        Plotly figure height.
+
+    Returns
+    -------
+    go.Figure
+        Curve of the errors found against the samples checked, with the result of a random order.
+
+    Raises
+    ------
+    ValueError
+        If every prediction is right.
+    """
+    fractions, found, _ = _compute_lift_curve(y_true_binary=~correct, y_score=-confidence)
+    n_samples, n_errors = len(correct), int((~correct).sum())
+    n_checked = np.rint(fractions * n_samples).astype(int)
+    n_found = np.rint(found * n_errors).astype(int)
+    # Highest probability among the checked samples: the threshold below which predictions are sent to a check.
+    threshold = np.sort(confidence)[np.maximum(n_checked, 1) - 1]
+    n_left = n_samples - n_checked
+    accuracy_left = 1 - (n_errors - n_found) / np.maximum(n_left, 1)
+    hover = [
+        f"<b>{checked} texts checked</b>"
+        + (f" (predicted probability up to {limit:.3f})" if checked else "")
+        + f"<br>{errors} of {n_errors} errors found"
+        + (f"<br>Accuracy on the {left} other texts: {accuracy:.1%}" if left else "")
+        for checked, limit, errors, left, accuracy in zip(
+            n_checked, threshold, n_found, n_left, accuracy_left, strict=True
+        )
+    ]
+    curve = go.Scatter(
+        x=100 * n_checked / n_samples,  # the fractions, rounded to whole samples
+        y=100 * found,
+        mode="lines",
+        name="Lowest probability first",
+        hovertext=hover,
+    )
+    fig = _plot_against_diagonal(
+        curve,
+        "In random order",
+        "Errors found by checking",
+        "Texts checked (%)",
+        "Errors found (%)",
+        style_dict,
+        height,
+    )
+    return fig.update_layout(hovermode="x")
 
 
 def plot_scatter_prediction(

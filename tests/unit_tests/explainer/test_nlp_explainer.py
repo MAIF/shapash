@@ -260,6 +260,98 @@ class TestNlpExplainerGenerators(unittest.TestCase):
         self.assertIsNone(xpl.cf_generator)
 
 
+class _KeywordModel(TextModel, SupportsTokenization, SupportsEmbeddings):
+    """``pos`` exactly when the text holds "good"; embeds a text by its counts of "good" and "bad"."""
+
+    def __init__(self):
+        super().__init__(label_names=["neg", "pos"])
+
+    def predict(self, texts):
+        return np.array([[0.1, 0.9] if "good" in t.split() else [0.8, 0.2] for t in texts])
+
+    def tokenize(self, text):
+        return text.split()
+
+    def detokenize(self, tokens):
+        return " ".join(tokens)
+
+    def get_embedding_table(self):
+        return (["good", "bad"], np.eye(2))
+
+    def embed(self, texts):
+        return np.array([[t.split().count("good") + 0.1, t.split().count("bad") + 0.1] for t in texts])
+
+    @property
+    def shap_callable(self):
+        return self.predict
+
+
+class TestReportAudits(unittest.TestCase):
+    """The two model-dependent computations handed to ``NlpExplanation.generate_report``."""
+
+    def setUp(self):
+        self.xpl = NlpExplainer(_KeywordModel(), backend=_MarkerBackend())
+        self.texts = pd.Series(["a good film", "a bad film", "so bad"])
+        self.explanation = replace(
+            _make_explanation(texts=self.texts, label_names=["neg", "pos"]),
+            y_pred=pd.Series(["pos", "neg", "neg"]),
+            y_prob=pd.DataFrame({"neg": [0.1, 0.8, 0.8], "pos": [0.9, 0.2, 0.2]}),
+            y_true=pd.Series(["pos", "neg", "pos"]),
+        )
+
+    def test_counterfactual_audit_keeps_texts_without_a_flip(self):
+        audit = self.xpl.counterfactual_audit(self.explanation)
+        self.assertEqual(audit["sample"].tolist(), [0, 1, 2])
+        self.assertEqual(audit["text"].tolist(), self.texts.tolist())
+        self.assertEqual(audit["n_edits"].tolist(), [1, 0, 0])
+        flipped = audit.iloc[0]
+        self.assertEqual((flipped["words"], flipped["edits"]), (["good"], ["−good"]))
+        self.assertEqual((flipped["label"], flipped["new_label"], flipped["new_text"]), ("pos", "neg", "a film"))
+        self.assertAlmostEqual(flipped["prob"], 0.9)
+        self.assertAlmostEqual(flipped["new_prob"], 0.8)
+
+    def test_counterfactual_audit_draws_a_reproducible_sample(self):
+        first = self.xpl.counterfactual_audit(self.explanation, n=2, seed=3)
+        self.assertEqual(len(first), 2)
+        pd.testing.assert_frame_equal(first, self.xpl.counterfactual_audit(self.explanation, n=2, seed=3))
+
+    def test_counterfactual_audit_forwards_the_size_limit(self):
+        with patch.object(self.xpl, "generate_counterfactuals", return_value=[]) as generate:
+            self.xpl.counterfactual_audit(self.explanation, n=1, max_ablations=2)
+        config = generate.call_args.kwargs["config"]
+        # "max_flips" is the name the substitution generator reads.
+        self.assertEqual((config["max_ablations"], config["max_flips"]), (2, 2))
+
+    def test_counterfactual_audit_without_probabilities(self):
+        audit = self.xpl.counterfactual_audit(replace(self.explanation, y_prob=None))
+        self.assertTrue(audit["prob"].isna().all())
+
+    def test_neighbor_audit_covers_every_text_and_skips_the_text_itself(self):
+        self.xpl.fit(["so bad", "bad bad", "good good"], y=["pos", "neg", "pos"])
+        audit = self.xpl.neighbor_audit(replace(self.explanation, y_true=None), top_k=2)
+        self.assertEqual(audit["sample"].tolist(), [0, 0, 1, 1, 2, 2])
+        self.assertEqual(audit["rank"].tolist(), [1, 2] * 3)
+        last = audit[audit["sample"] == 2]
+        self.assertEqual(last["neighbor_text"].tolist(), ["bad bad", "good good"])
+        self.assertEqual(last["neighbor_label"].tolist(), ["neg", "pos"])
+        self.assertGreater(*last["score"])
+
+    def test_neighbor_audit_of_chosen_rows(self):
+        self.xpl.fit(["bad bad", "good good"], y=["neg", "pos"])
+        audit = self.xpl.neighbor_audit(self.explanation, rows=[0], top_k=1)
+        self.assertEqual(audit["neighbor_text"].tolist(), ["good good"])
+        audit = self.xpl.neighbor_audit(self.explanation, rows=[])
+        self.assertTrue(audit.empty)
+        self.assertIn("neighbor_label", audit.columns)
+
+    def test_neighbor_audit_needs_a_labelled_corpus(self):
+        with self.assertRaisesRegex(RuntimeError, "labelled reference corpus"):
+            self.xpl.neighbor_audit(self.explanation)
+        self.xpl.fit(["bad bad"])
+        with self.assertRaisesRegex(RuntimeError, "labelled reference corpus"):
+            self.xpl.neighbor_audit(self.explanation)
+
+
 # ---------------------------------------------------------------------------
 # NlpExplainer with NlpLimeBackend
 # ---------------------------------------------------------------------------

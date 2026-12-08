@@ -89,7 +89,7 @@ class ScatterComponent(WebappComponent):
                     className="align-items-center mb-2",
                 ),
                 html.Small(
-                    "Box/lasso or click to filter. Click a word bar to color by its SHAP contribution.",
+                    "Box/lasso or click to filter. Click a word bar to color by its contribution.",
                     className="text-muted d-block mb-2",
                 ),
                 dcc.Graph(

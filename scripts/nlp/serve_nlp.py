@@ -13,9 +13,9 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import datasets
-import pacmap
 import pandas as pd
 import torch
 from torch import nn
@@ -24,6 +24,9 @@ from shapash.backend import NlpBackend, NlpCaptumLigBackend, NlpShapBackend
 from shapash.compute.embeddings import Embedding
 from shapash.explainer.nlp_explainer import NlpExplainer
 from shapash.model import HFClassifierModel, SentenceTransformerModel, TextModel
+
+if TYPE_CHECKING:
+    import pacmap
 
 _HERE = Path(__file__).parent
 
@@ -69,6 +72,10 @@ class ServeConfig:
     # Mount point behind a reverse proxy routing a subpath (e.g. "/shapash-nlp-explainer/").
     url_base_path: str | None = None
     recompute: bool = False
+    # Write an HTML report of the explanation here and exit, instead of serving the webapp.
+    report: Path | None = None
+    # Texts of the report's robustness audit; 0 skips it.
+    n_counterfactuals: int = 100
 
     def __post_init__(self) -> None:
         """Expand ``~`` in ``dataset_path``: a REPL-built config bypasses the shell's expansion."""
@@ -222,6 +229,20 @@ def parse_args(argv: list[str] | None = None) -> ServeConfig:
         "--recompute",
         action="store_true",
         help="Ignore the cache and recompute contributions + projection (overwrites the cache).",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        default=defaults.report,
+        metavar="PATH",
+        help="Write an HTML report of the explanation to PATH and exit instead of serving the webapp "
+        "(needs the [report] extra).",
+    )
+    parser.add_argument(
+        "--n-counterfactuals",
+        type=int,
+        default=defaults.n_counterfactuals,
+        help="Texts the report's robustness audit runs on (0 skips it). Only used with --report.",
     )
     args = parser.parse_args(argv)
     args.label_names = [name.strip() for name in args.label_names.split(",")] if args.label_names else None
@@ -421,11 +442,14 @@ def build_backend(config: ServeConfig) -> NlpBackend | None:
 
 def build_reducer() -> pacmap.PaCMAP:
     """The scatter's reducer: a choice of this script, not of the library (default is PCA)."""
+    # Imported here: pacmap compiles numba code on import, which a --report run never needs.
+    import pacmap  # noqa: PLC0415
+
     return pacmap.PaCMAP(n_components=2, n_neighbors=5, MN_ratio=0.5, FP_ratio=2.0)
 
 
 def main() -> None:
-    """Load config + data + model, fit, explain (reusing the cache), and serve the artifact."""
+    """Load config + data + model, fit, explain (reusing the cache), and serve the artifact or report on it."""
     config = parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
@@ -462,6 +486,17 @@ def main() -> None:
             len(sentences),
         )
     explanation = xpl.explain(sentences, y=y_true, cache_dir=explain_dir, recompute=config.recompute)
+
+    if config.report is not None:
+        counterfactuals = neighbors = None
+        if config.n_counterfactuals > 0:
+            logger.info("Searching counterfactuals on %d texts", min(config.n_counterfactuals, len(sentences)))
+            counterfactuals = xpl.counterfactual_audit(explanation, n=config.n_counterfactuals)
+        if xpl.can_find_similar():
+            neighbors = xpl.neighbor_audit(explanation)
+        explanation.generate_report(config.report, counterfactuals=counterfactuals, neighbors=neighbors)
+        logger.info("Report written to %s", config.report.resolve())
+        return
 
     # One projection file per space; refitted when the texts changed (``corpus_id`` differs).
     projection_file = dataset_dir / f"projection.{model.resolve_space()}.npz"

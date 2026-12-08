@@ -34,6 +34,7 @@ from shapash.compute.embedding_store import EmbeddingStore
 from shapash.compute.embeddings import Embedding
 from shapash.compute.generators.ablation_flip import AblationFlipGenerator
 from shapash.compute.generators.base import Counterfactual, CounterfactualGenerator, Field
+from shapash.compute.generators.cf_utils import display_form, format_edit
 from shapash.compute.generators.hotflip import HotFlipGenerator
 from shapash.compute.hashing import hash_corpus
 from shapash.compute.retrieval.similar_examples import Neighbor, SimilarExampleRetriever
@@ -974,6 +975,154 @@ class NlpExplainer:
             raise RuntimeError("No counterfactual generator is configured for this explainer.")
         with self._compute_guard():  # generators tokenize / run the model — same serialization
             return gen.generate(text, config=config)
+
+    def counterfactual_audit(
+        self,
+        explanation: NlpExplanation,
+        n: int = 100,
+        generator: str = "ablation_flip",
+        max_ablations: int = 3,
+        seed: int = 0,
+    ) -> pd.DataFrame:
+        """Search the smallest edit that changes the prediction, on a random sample of texts.
+
+        The model-dependent half of the report's robustness block: run it once, then pass the result
+        to :meth:`NlpExplanation.generate_report(counterfactuals=...)
+        <shapash.explainer.nlp_explanation.NlpExplanation.generate_report>`, which needs no model.
+
+        Parameters
+        ----------
+        explanation : NlpExplanation
+            The result of :meth:`explain` for the batch to audit.
+        n : int, default=100
+            Number of texts, drawn at random so that the share of changed predictions estimates the
+            whole batch's. All of them when the batch is smaller.
+        generator : str, default="ablation_flip"
+            ``name`` of one of :meth:`available_cf_generators`. The default removes words and needs
+            forward passes only.
+        max_ablations : int, default=3
+            Most words edited at once in a text.
+        seed : int, default=0
+            Seed of the random draw.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per audited text: ``sample`` (its position in ``explanation``), ``text``,
+            ``label`` and ``prob`` (the original prediction), ``n_edits`` (``0`` when no edit of up to
+            ``max_ablations`` words was found to change it), ``words`` (the edited words, lowercase),
+            ``edits`` (the same as displayed, e.g. ``["−hated"]``), ``new_text``, ``new_label`` and
+            ``new_prob``.
+
+        Notes
+        -----
+        The search is limited to the generator's ``max_candidate_positions`` most promising words, so
+        ``n_edits == 0`` means "none found", not "none exists".
+
+        Examples
+        --------
+        >>> audit = xpl.counterfactual_audit(explanation)                      # doctest: +SKIP
+        >>> explanation.generate_report("report.html", counterfactuals=audit)  # doctest: +SKIP
+        """
+        gen = self._select_cf_generator(generator)
+        # Each generator reads its own name for the size limit and ignores the other one.
+        config = {"num_examples": 1, "max_ablations": max_ablations, "max_flips": max_ablations}
+        rng = np.random.default_rng(seed)
+        samples = np.sort(rng.choice(explanation.n_samples, size=min(n, explanation.n_samples), replace=False))
+        records = []
+        for sample in samples:
+            text = str(explanation.texts.iloc[sample])
+            found = self.generate_counterfactuals(text, config=config, generator=generator)
+            record = {
+                "sample": int(sample),
+                "text": text,
+                "label": str(explanation.y_pred.iloc[sample]),
+                "prob": float("nan") if explanation.y_prob is None else float(explanation.y_prob.iloc[sample].max()),
+                "n_edits": 0,
+                "words": [],
+                "edits": [],
+                "new_text": None,
+                "new_label": None,
+                "new_prob": float("nan"),
+            }
+            if found:
+                cf = found[0]
+                model = cast("SupportsTokenization", cast("CounterfactualGenerator", gen).model)
+                words = [display_form(model, old) for _, old, _ in cf.substitutions]
+                replacements = [display_form(model, new) if new else "" for _, _, new in cf.substitutions]
+                record |= {
+                    "n_edits": len(words),
+                    "words": words,
+                    "edits": [format_edit(old, new) for old, new in zip(words, replacements, strict=True)],
+                    "new_text": cf.new_text,
+                    "new_label": cf.new_label,
+                    "new_prob": cf.new_prob,
+                }
+            records.append(record)
+        return pd.DataFrame(records)
+
+    def neighbor_audit(
+        self, explanation: NlpExplanation, rows: list[int] | None = None, top_k: int = 5
+    ) -> pd.DataFrame:
+        """Retrieve the labelled reference examples nearest to each explained text.
+
+        The model-dependent half of the report's similar training examples: run it once, then pass
+        the result to :meth:`NlpExplanation.generate_report(neighbors=...)
+        <shapash.explainer.nlp_explanation.NlpExplanation.generate_report>`, which needs no model.
+
+        Parameters
+        ----------
+        explanation : NlpExplanation
+            The result of :meth:`explain` for the batch to audit.
+        rows : list of int, optional
+            Positions of the texts to look up. Defaults to all of them: the report compares the errors
+            with the correct predictions.
+        top_k : int, default=5
+            Neighbours per text. A reference example with the very same text is skipped.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per (text, neighbour), nearest first: ``sample`` (position in ``explanation``),
+            ``text``, ``rank`` (from 1), ``score`` (cosine similarity), ``neighbor_text`` and
+            ``neighbor_label``.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`fit` was not given a labelled reference corpus, or the model cannot embed.
+
+        Notes
+        -----
+        Neighbours are compared in the model's own ``embedding_space``, the one that feeds its
+        classifier head by default, so they mostly carry the label it predicts, right or wrong. They
+        explain a prediction; they do not confirm it.
+
+        Examples
+        --------
+        >>> xpl.fit(train_texts, y=train_labels)                        # doctest: +SKIP
+        >>> audit = xpl.neighbor_audit(explanation)                     # doctest: +SKIP
+        >>> explanation.generate_report("report.html", neighbors=audit)  # doctest: +SKIP
+        """
+        retriever = getattr(self, "_retriever", None)
+        if retriever is None or retriever.reference_labels is None:
+            raise RuntimeError(
+                "neighbor_audit() needs a labelled reference corpus and an embedding-capable model: "
+                "call fit(train_texts, y=train_labels) first."
+            )
+        if rows is None:
+            rows = list(range(explanation.n_samples))
+        texts = [str(explanation.texts.iloc[row]) for row in rows]
+        with self._compute_guard():  # embed() tokenizes — serialize against the live compute ops
+            found = retriever.query_many(texts, top_k=top_k, exclude_self=True)
+        return pd.DataFrame(
+            [
+                (int(row), text, rank, neighbor.score, neighbor.text, str(neighbor.label))
+                for row, text, neighbors in zip(rows, texts, found, strict=True)
+                for rank, neighbor in enumerate(neighbors, start=1)
+            ],
+            columns=["sample", "text", "rank", "score", "neighbor_text", "neighbor_label"],
+        )
 
     def cf_config_spec(self, generator: str | None = None) -> dict[str, Field]:
         """Return the tunable config spec of the selected (or active) generator, empty when none."""
