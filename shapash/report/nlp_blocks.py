@@ -425,6 +425,7 @@ class NlpReportBlocks(BaseReportBlocks):
             df_all=lengths,
             col="Words",
             colors_dict=self.style_dict,
+            hue_colors={"Words": self.style_dict["report_feature_distribution"]["test"]},
             cat_num_threshold=0,
             width=width,
             height=height,
