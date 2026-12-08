@@ -127,7 +127,7 @@ def plot_distribution(
     -------
     go.Figure or None
         A Plotly figure object representing the distribution, or None when a
-        continuous feature has fewer than five data points.
+        continuous feature has fewer than five points or fewer than two distinct values.
     """
     if col not in df_all.columns:
         raise ValueError(f"Column '{col}' not found in the input DataFrame.")
@@ -219,8 +219,8 @@ def plot_continuous_distribution(
     Returns
     -------
     go.Figure or None
-        Plotly figure object representing the KDE plot, or None when there are
-        fewer than five data points and no hue is specified.
+        Plotly figure object representing the KDE plot, or None when a series
+        or every hue group has fewer than five points or fewer than two distinct values.
     """
     style_dict = _distribution_style(colors_dict, palette_name)
 
@@ -254,10 +254,10 @@ def plot_continuous_distribution(
 
         for i, level in enumerate(unique_hues):
             subset = filtered_data[filtered_data[hue] == level]
-            if len(subset) < 5:
+            if len(subset) < 5 or subset[col].nunique() < 2:
                 warnings.warn(  # noqa: B028
                     f"Not enough data points to plot the curve for level '{level}' in the hue column '{hue}'. "
-                    "At least 5 data points are required."
+                    "At least 5 data points and 2 distinct values are required."
                 )
                 continue
             kde = gaussian_kde(subset[col])
@@ -284,11 +284,13 @@ def plot_continuous_distribution(
                     text=hv_text,
                 )
             )
+        if not fig.data:
+            return None
     else:
-        if len(filtered_data[col]) < 5:
+        if len(filtered_data[col]) < 5 or filtered_data[col].nunique() < 2:
             warnings.warn(  # noqa: B028
                 f"Not enough data points to plot the curve in the hue column '{hue}'. "
-                "At least 5 data points are required."
+                "At least 5 data points and 2 distinct values are required."
             )
             return None
         kde = gaussian_kde(filtered_data[col])
