@@ -6,6 +6,7 @@ data is used throughout so the suite runs in CI without transformers/datasets.
 import json
 import tempfile
 import unittest
+import warnings
 import zipfile
 from dataclasses import replace
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import plotly.graph_objs as go
+import pytest
 
 from shapash.backend.nlp_backend import NlpBackend, NlpContributions
 from shapash.backend.nlp_lime_backend import NlpLimeBackend
@@ -279,6 +281,86 @@ def _make_lime_backend() -> NlpLimeBackend:
     return NlpLimeBackend(explainer_compute_args=_LIME_COMPUTE_ARGS)
 
 
+def _uniform_scores(texts):
+    """A bare scoring callable with two classes."""
+    return np.tile([0.4, 0.6], (len(texts), 1))
+
+
+class TestClassNames(unittest.TestCase):
+    """Predictions, probabilities and contributions name a class the same way."""
+
+    def test_label_names_must_be_the_models_own(self):
+        NlpExplainer(_FullCapModel(), label_names=["neg", "pos"], backend=_MarkerBackend())
+        for names in (["pos", "neg"], ["bad review", "good review"], ["neg", "pos", "other"], ["pos"]):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, r"own class names.*\['neg', 'pos'\]"):
+                NlpExplainer(_FullCapModel(), label_names=names, backend=_MarkerBackend())
+
+    def test_duplicate_class_names_raise(self):
+        with self.assertRaisesRegex(ValueError, "must be distinct"):
+            NlpExplainer(_uniform_scores, label_names=["pos", "pos"], backend=_MarkerBackend())
+
+    def test_wrong_number_of_names_raises_before_the_explanation_runs(self):
+        nameless = _KeyModel(label_names=None)
+        for model in (_uniform_scores, nameless):
+            for names in (["a"], ["a", "b", "c", "d", "e"]):
+                with self.subTest(model=model, names=names):
+                    xpl = NlpExplainer(model, label_names=names, backend=_MarkerBackend())
+                    with self.assertRaisesRegex(ValueError, f"label_names has {len(names)} entries"):
+                        xpl.explain(["a"])
+                    self.assertEqual(xpl.backend.calls, 0)
+
+    def test_scores_sorted_per_text_are_matched_by_label(self):
+        def scores(texts):  # what ``lambda texts: pipe(texts, top_k=None)`` returns
+            pos = [0.9 if "good" in text else 0.2 for text in texts]
+            rows = [[{"label": "neg", "score": 1 - p}, {"label": "pos", "score": p}] for p in pos]
+            return [sorted(row, key=lambda d: -d["score"]) for row in rows]
+
+        explanation = NlpExplainer(scores, label_names=["neg", "pos"], backend=_MarkerBackend()).explain(
+            ["good", "dull"]
+        )
+        self.assertEqual(explanation.y_pred.tolist(), ["pos", "neg"])
+        np.testing.assert_allclose(explanation.y_prob[["neg", "pos"]], [[0.1, 0.9], [0.8, 0.2]])
+        with self.assertRaisesRegex(ValueError, "do not match the labels the model returned"):
+            NlpExplainer(scores, label_names=["bad", "good"], backend=_MarkerBackend()).explain(["good"])
+
+    def test_ground_truth_unknown_to_the_model_warns(self):
+        xpl = NlpExplainer(_FullCapModel(), backend=_MarkerBackend())
+        with pytest.warns(UserWarning, match=r"1 ground truth label.*\['Positive'\].*\['neg', 'pos'\]"):
+            xpl.explain(["a", "b"], y=["Positive", "neg"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            xpl.explain(["a", "b"], y=["pos", None])  # a missing label is not an unknown one
+
+    def test_class_names_are_strings(self):
+        xpl = NlpExplainer(
+            _uniform_scores,
+            label_names=list(np.array([0, 1])),  # an sklearn classifier's classes_
+            backend=_MarkerBackend(),
+        )
+        explanation = xpl.explain(["a", "b"], y=[1, 0])
+        self.assertEqual(explanation.label_names, ["0", "1"])
+        self.assertEqual(explanation.confusion_matrix().tolist(), [[0, 1], [0, 1]])
+        with tempfile.TemporaryDirectory() as folder:
+            explanation.save(f"{folder}/run.xpl")
+            self.assertEqual(NlpExplanation.load(f"{folder}/run.xpl").label_names, ["0", "1"])
+
+    def test_pipeline_classes_are_named_without_label_names(self):
+        class Pipeline:
+            """Just enough of a transformers pipeline whose config has no class names."""
+
+            tokenizer = None
+            task = "text-classification"
+            model = None
+
+            def __call__(self, texts, **kwargs):
+                return [[{"label": "pos", "score": 0.7}, {"label": "neg", "score": 0.3}] for _ in texts]
+
+        with patch("shapash.explainer.nlp_explainer._looks_like_pipeline", return_value=True):
+            explanation = NlpExplainer(Pipeline(), backend=_MarkerBackend()).explain(["a"])
+        self.assertEqual(explanation.label_names, ["pos", "neg"])
+        self.assertIn(explanation.y_pred[0], explanation.label_to_idx)
+
+
 class TestNlpExplainerWithLimeBackend(unittest.TestCase):
     def test_backend_is_a_fitted_copy_of_the_lime_instance(self):
         backend = _make_lime_backend()
@@ -356,8 +438,8 @@ class TestNlpExplainerWithLimeBackend(unittest.TestCase):
 class _KeyModel(TextModel):
     """Prediction-only model with a caller-chosen ``model_id``, so keys can be varied deliberately."""
 
-    def __init__(self, ident="model-a"):
-        super().__init__(label_names=LABEL_NAMES)
+    def __init__(self, ident="model-a", label_names=LABEL_NAMES):
+        super().__init__(label_names=label_names)
         self._ident = ident
 
     @property
@@ -409,12 +491,8 @@ class _OtherMarkerBackend(_MarkerBackend):
     name = "other_marker_backend"
 
 
-def _explainer(model=None, backend=None, label_names=LABEL_NAMES):
-    return NlpExplainer(
-        model or _KeyModel(),
-        label_names=label_names,
-        backend=backend or _MarkerBackend(),
-    )
+def _explainer(model=None, backend=None):
+    return NlpExplainer(model or _KeyModel(), backend=backend or _MarkerBackend())
 
 
 class TestExplainCacheKey(unittest.TestCase):
@@ -536,8 +614,8 @@ class TestExplainCacheKey(unittest.TestCase):
 
     def test_label_names_are_part_of_the_key(self):
         # label_names fixes the column order of y_prob, so it changes the cached payload.
-        a = _explainer(label_names=LABEL_NAMES)
-        b = _explainer(label_names=list(reversed(LABEL_NAMES)))
+        a = _explainer(model=_KeyModel(label_names=LABEL_NAMES))
+        b = _explainer(model=_KeyModel(label_names=list(reversed(LABEL_NAMES))))
         self.assertNotEqual(a._compute_key(_SAMPLE_TEXTS), b._compute_key(_SAMPLE_TEXTS))
 
     def test_every_setting_is_part_of_the_key(self):

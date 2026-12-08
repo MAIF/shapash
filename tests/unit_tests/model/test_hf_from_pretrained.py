@@ -8,6 +8,7 @@ no real weights, and no GPU.
 """
 
 import json
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -200,6 +201,16 @@ def test_explicit_label_names_wrong_length_raises():
         HFClassifierModel(_TinyClassifier(), _FakeTokenizer(), label_names=["neg", "neutral", "pos"])
 
 
+def test_label_names_in_another_order_than_the_config_warn():
+    classifier = _TinyClassifier(id2label={0: "neg", 1: "pos"})
+    with pytest.warns(UserWarning, match="in another order"):
+        model = HFClassifierModel(classifier, _FakeTokenizer(), label_names=["pos", "neg"])
+    assert model.label_names == ["pos", "neg"]  # still applied: the config may be the one that is wrong
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        HFClassifierModel(classifier, _FakeTokenizer(), label_names=["bad", "good"])
+
+
 def test_explicit_label_names_right_length_is_accepted():
     model = HFClassifierModel(_TinyClassifier(), _FakeTokenizer(), label_names=["neg", "pos"])
     assert model.label_names == ["neg", "pos"]
@@ -329,6 +340,8 @@ def test_from_pretrained_skips_the_tokenizer_load_when_one_is_supplied(fake_tran
 
 def test_from_pretrained_moves_classifier_to_requested_device(fake_transformers, monkeypatch):
     moved_to = []
-    monkeypatch.setattr(fake_transformers._classifier, "to", lambda device: (moved_to.append(device) or fake_transformers._classifier))
+    monkeypatch.setattr(
+        fake_transformers._classifier, "to", lambda device: moved_to.append(device) or fake_transformers._classifier
+    )
     HFClassifierModel.from_pretrained("some/checkpoint", device="cpu")
     assert moved_to == ["cpu"]

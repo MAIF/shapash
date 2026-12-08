@@ -1,4 +1,5 @@
 import unittest
+import warnings
 from unittest.mock import patch
 
 import numpy as np
@@ -156,6 +157,35 @@ class TestPlots(unittest.TestCase):
         fig = plot_categorical_distribution(df, "int_data", "level", nb_hue_max=len(levels))
 
         assert fig.data[-1].marker.color == discrete[0]
+
+    def test_plot_continuous_distribution_skips_a_constant_group(self):
+        df = pd.DataFrame(
+            {
+                "feature": list(range(64)) + [0.1] * 64,
+                "split": ["train"] * 64 + ["test"] * 64,
+            }
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fig = plot_continuous_distribution(df, "feature", "split")
+        self.assertIsInstance(fig, go.Figure)
+        self.assertEqual([trace.name for trace in fig.data], ["train"])
+        self.assertTrue(any("test" in str(item.message) for item in caught))
+
+    def test_plot_continuous_distribution_returns_none_when_every_group_is_constant(self):
+        df = pd.DataFrame(
+            {
+                "feature": [1.0] * 8 + [2.0] * 8,
+                "split": ["train"] * 8 + ["test"] * 8,
+            }
+        )
+        fig = plot_continuous_distribution(df, "feature", "split")
+        self.assertIsNone(fig)
+
+    def test_plot_continuous_distribution_skips_a_constant_series(self):
+        df = pd.DataFrame({"feature": [0.1] * 8})
+        fig = plot_continuous_distribution(df, "feature")
+        self.assertIsNone(fig)
 
     def test_plot_categorical_distribution_1(self):
         df = pd.DataFrame(
