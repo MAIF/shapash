@@ -127,6 +127,8 @@ Compatibility
   explainability method.
 - Preprocessing with category_encoders, a scikit-learn ``ColumnTransformer``, or a simple dictionary
   of feature names.
+- Text classifiers (preview): encoder-based single-label models from Hugging Face,
+  sentence-transformers or PyTorch, explained with SHAP, LIME or Captum.
 
 Shapash is released under the Apache 2.0 license.
 
