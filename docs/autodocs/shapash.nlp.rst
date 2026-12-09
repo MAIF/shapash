@@ -22,6 +22,14 @@ Webapp
 
 .. autoclass:: shapash.webapp.nlp_app.NlpWebApp
 
+Report
+------
+
+:meth:`NlpExplanation.generate_report <shapash.explainer.nlp_explanation.NlpExplanation.generate_report>`
+writes a standalone HTML report from an explanation; it needs the ``report`` extra. Export the
+default layout with ``export_report_yml(ReportTemplate.DEFAULT_NLP)`` to edit it, or subclass
+:class:`~shapash.report.nlp_blocks.NlpReportBlocks` to add blocks. See :doc:`shapash.report`.
+
 Text models
 -----------
 
