@@ -97,8 +97,8 @@ class NlpBackend(BaseEstimator, Backend):
     checks the backend is fitted first, then hands over) returning an ``NlpContributions``, and
     declare ``reference_kind``, ``is_additive`` and ``output_space`` below.
 
-    Class Attributes
-    -----------------
+    Attributes
+    ----------
     reference_kind : {"distribution", "statistics", "point", "none"}
         What kind of reference, if any, this method's numbers are measured against —
         not every method has a baseline, so this is a four-valued question, not a
@@ -130,7 +130,7 @@ class NlpBackend(BaseEstimator, Backend):
         for every attribution method so far; ``False`` for a magnitude-only method such as unsigned
         saliency, whose values the diverging colour scales and "pushes toward" wording would misread.
         Defaults to ``True``.
-    ``baseline_token_`` : str or None
+    baseline_token_ : str or None
         Set by ``fit``: the token string a perturbation/path method substitutes for "word absent"
         (``"[MASK]"``, ``"[PAD]"``, ``"..."``), or ``None`` when the method has no single one (LIME
         removes words) or it is unknown. The baseline input — every content token replaced by it — is

@@ -118,6 +118,26 @@ explanations, through an API or in batch mode.
     predictor = xpl.to_smartpredictor()
     predictor.save("path/to/predictor.pkl")
 
+Text classifiers (preview)
+--------------------------
+
+``NlpExplainer`` explains text classifiers at the word level. It needs the ``nlp`` extra, and the
+report also needs the ``report`` extra (see :doc:`installation-instructions/index`).
+
+.. code-block:: python
+
+    from shapash.explainer.nlp_explainer import NlpExplainer
+    from shapash.model import HFClassifierModel
+
+    model = HFClassifierModel.from_pretrained("path/or/hub-id", label_names=labels)
+    xpl = NlpExplainer(model, label_names=labels)
+
+    explanation = xpl.explain(texts, y=y_true)  # y is optional: enables the error analysis
+    app = xpl.run_app(explanation)  # web app, with the What-if Lab
+    explanation.generate_report("path/to/output/nlp_report.html")
+
+The :doc:`tutorials/nlp/index` tutorials cover backends, the web app and the audits.
+
 Next steps
 ----------
 
