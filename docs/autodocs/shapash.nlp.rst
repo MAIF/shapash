@@ -51,9 +51,13 @@ Backends
 --------
 
 .. autoclass:: shapash.backend.NlpBackend
+   :exclude-members: set_fit_request
 
 .. autoclass:: shapash.backend.NlpShapBackend
+   :exclude-members: set_fit_request
 
 .. autoclass:: shapash.backend.NlpLimeBackend
+   :exclude-members: set_fit_request
 
 .. autoclass:: shapash.backend.NlpCaptumLigBackend
+   :exclude-members: set_fit_request
