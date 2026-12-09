@@ -102,7 +102,17 @@ explainability, as a basis for an audit document. See the `example report <repor
 explanations to production, through an API or in batch mode.
 
 **Text classifiers (preview).** ``NlpExplainer`` explains text classifiers at the word level, with its
-own web app, what-if analysis and label-noise detection.
+own web app, HTML report, what-if analysis and label-noise detection.
+
+.. image:: ./_static/nlp_webapp_demo.gif
+   :width: 700px
+   :align: center
+   :alt: NLP web app
+
+.. image:: ./_static/nlp_report.gif
+   :width: 700px
+   :align: center
+   :alt: NLP report
 
 Compatibility
 -------------

@@ -147,6 +147,14 @@ the tabular API is unchanged and the default install pulls no NLP dependency.
 - **HTML report**: a standalone document on the model, its performance, its most influential words, its errors, the classes it confuses and its robustness to small edits. The layout is configurable via YAML
 - **Portable results**: `explain()` returns a model-free artifact that can be saved and reloaded on its own (no pickle), and explored in a dedicated Dash webapp
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MAIF/shapash/develop/docs/_static/nlp_webapp_demo.gif" width="800" alt="NLP webapp demo">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MAIF/shapash/develop/docs/_static/nlp_report.gif" width="800" alt="NLP report demo">
+</p>
+
 Works with encoder-based single-label classifiers (BERT, DistilBERT, RoBERTa, DeBERTa, CamemBERT, XLM-R...) from Hugging Face,
 sentence-transformers or plain PyTorch.
 
