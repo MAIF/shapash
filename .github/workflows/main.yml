@@ -24,14 +24,14 @@ jobs:
     timeout-minutes: 20
     steps:
     - name: Git checkout
-      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         fetch-depth: 0  # required for setuptools-scm to read git tags
         persist-credentials: false
     # Oldest supported Python: mypy checks against the installed libraries' stubs, which follow the
     # interpreter, so code that only works on newer Pythons is caught here.
     - name: Set up uv and Python 3.11
-      uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: "3.11"
         activate-environment: true
@@ -55,11 +55,11 @@ jobs:
     timeout-minutes: 10
     steps:
     - name: Git checkout
-      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
     - name: Set up uv and Python 3.11
-      uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: "3.11"
         activate-environment: true
@@ -87,12 +87,12 @@ jobs:
           - python-version: "3.12"
             coverage: true
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         fetch-depth: 0  # required for setuptools-scm to read git tags
         persist-credentials: false
     - name: Set up uv and Python ${{ matrix.python-version }}
-      uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: ${{ matrix.python-version }}
         activate-environment: true
@@ -124,7 +124,7 @@ jobs:
       run: make coverage-report
     - name: Upload coverage to Codecov
       if: ${{ matrix.coverage }}
-      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v6.0.2
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: ./coverage.xml
@@ -140,13 +140,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         fetch-depth: 0  # required for setuptools-scm to read git tags
         persist-credentials: false
     # Same Python as Read the Docs (.readthedocs.yml)
     - name: Set up uv and Python 3.11
-      uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: "3.11"
         activate-environment: true
@@ -167,13 +167,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         fetch-depth: 0  # required for setuptools-scm to read git tags
         persist-credentials: false
     # Oldest supported Python: the oldest dependency releases may ship no wheels for newer ones.
     - name: Set up uv and Python 3.11
-      uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: "3.11"
         activate-environment: true
