@@ -12,7 +12,7 @@ import pandas as pd
 from werkzeug.serving import make_server
 
 import shapash.explainer.smart_predictor
-from shapash.backend.base_backend import BaseBackend
+from shapash.backend import BaseBackend
 from shapash.style.style_utils import colors_loading, select_palette
 from shapash.utils.custom_thread import CustomThread
 from shapash.utils.drift import SchemaDriftConfig, compute_schema_distribution, resolve_schema_drift_config
