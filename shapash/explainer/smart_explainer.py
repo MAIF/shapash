@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from ipaddress import ip_address
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -207,7 +207,7 @@ class SmartExplainer:
     def __init__(
         self,
         model: Any,
-        backend: str | BaseBackend = "shap",
+        backend: BaseBackend | Literal["shap", "lime"] = "shap",
         preprocessing: Any | None = None,
         postprocessing: dict[str, Any] | None = None,
         features_groups: dict[str, list[str]] | None = None,
