@@ -199,7 +199,7 @@ class SmartExplainer:
     def __init__(
         self,
         model: Any,
-        backend: BaseBackend | Literal["shap", "tabicl", "lime", "auto"] = "auto",
+        backend: BaseBackend | Literal["shap", "lime"] = "shap",
         preprocessing: Any | None = None,
         postprocessing: dict[str, Any] | None = None,
         features_groups: dict[str, list[str]] | None = None,
