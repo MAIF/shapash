@@ -284,7 +284,7 @@ class TestShapBackendTabicl(unittest.TestCase):
 
     def test_auto_backend_selects_shap(self):
         model = LinearRegression().fit(self.x, [0.0, 1.0])
-        explainer = SmartExplainer(model, backend="auto")
+        explainer = SmartExplainer(model)
         explainer.compile(self.x)
         self.assertEqual(explainer.explainer.backend_name, "shap")
         self.assertIsInstance(explainer.explainer.backend, ShapBackend)
