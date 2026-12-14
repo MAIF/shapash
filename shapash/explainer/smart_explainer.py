@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import copy
 import logging
+from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -13,7 +13,7 @@ from werkzeug.serving import make_server
 
 import shapash.explainer.smart_predictor
 from shapash.backend import BaseBackend
-from shapash.style.style_utils import colors_loading, select_palette
+from shapash.style.style_utils import colors_loading, merge_palette, normalize_colors, select_palette
 from shapash.utils.custom_thread import CustomThread
 from shapash.utils.drift import SchemaDriftConfig, compute_schema_distribution, resolve_schema_drift_config
 from shapash.utils.io import load_pickle, save_pickle
@@ -116,10 +116,18 @@ class SmartExplainer:
     title_story : str, optional
         Custom title used in visualizations and reports. Default is empty.
     palette_name : str, optional
-        Name of the color palette used for visualizations (see the `style` folder for options).
+        Name of the color palette used for visualizations: ``"default"`` or ``"blues"``, the
+        palettes defined in ``shapash/style/colors.json``. Defaults to ``"default"``.
     colors_dict : dict, optional
-        Dictionary containing the full color palette configuration.
-        Can be used to override default plot colors.
+        Colors overriding those of ``palette_name``, with the same keys as the palette (the
+        keys of the chosen palette in ``shapash/style/colors.json``, e.g. ``title_color``,
+        ``featureimp_bar``, ``contrib_colorscale``, ``webapp_bkg``). A nested mapping such as
+        ``featureimp_bar`` can be given partially. Colors can be
+        ``rgb(...)``/``rgba(...)`` strings, hex codes or color names. A continuous scale
+        (``contrib_colorscale``, ``confusion_matrix_colorscale``, ``interaction_scale``,
+        ``feature_contributions_cumulative``) also accepts a plotly scale name such as
+        ``"RdBu"`` or ``"viridis_r"``, and a list of distinct colors (``interaction_discrete``,
+        ``compare_plot``) a plotly qualitative palette name such as ``"Set2"``.
     **backend_kwargs : dict
         Additional keyword arguments passed to the backend.
 
@@ -227,9 +235,7 @@ class SmartExplainer:
         title_story = title_story if title_story is not None else ""
         self.title_story = title_story
         self.palette_name = palette_name if palette_name else "default"
-        self.colors_dict = copy.deepcopy(select_palette(colors_loading(), self.palette_name))
-        if colors_dict is not None:
-            self.colors_dict.update(colors_dict)
+        self.colors_dict = self._resolve_colors(select_palette(colors_loading(), self.palette_name), colors_dict)
 
         self.explainer = Explainer(
             model=model,
@@ -326,15 +332,54 @@ class SmartExplainer:
         )
 
     def define_style(self, palette_name: str | None = None, colors_dict: dict[str, Any] | None = None) -> None:
-        """Set the color set to use in plots."""
+        """
+        Change the colors used in plots.
+
+        Parameters
+        ----------
+        palette_name : str, optional
+            Name of the palette to switch to: ``"default"`` or ``"blues"`` (see
+            ``shapash/style/colors.json``). Switching palette discards the colors
+            overridden earlier, in the constructor or in a previous call.
+        colors_dict : dict[str, Any], optional
+            Colors to override, merged on top of the palette and of the overrides already
+            in place. Keys are those of ``shapash/style/colors.json``; accepts the same
+            values as the constructor's ``colors_dict``.
+
+        Raises
+        ------
+        ValueError
+            If neither ``palette_name`` nor ``colors_dict`` is given, if the palette does
+            not exist, or if a color in ``colors_dict`` is not valid.
+        """
         if palette_name is None and colors_dict is None:
             raise ValueError("At least one of palette_name or colors_dict parameters must be defined")
-        new_palette_name = palette_name or self.palette_name
-        new_colors_dict = copy.deepcopy(select_palette(colors_loading(), new_palette_name))
-        if colors_dict is not None:
-            new_colors_dict.update(colors_dict)
-        self.colors_dict.update(new_colors_dict)
+        if palette_name is not None:
+            base = select_palette(colors_loading(), palette_name)
+            self.palette_name = palette_name
+        else:
+            base = self.colors_dict
+        self.colors_dict = self._resolve_colors(base, colors_dict)
         self.plot.define_style_attributes(colors_dict=self.colors_dict)
+
+    @staticmethod
+    def _resolve_colors(base: dict[str, Any], colors_dict: dict[str, Any] | None) -> dict[str, Any]:
+        """
+        Return ``base`` with the validated ``colors_dict`` overrides merged on top.
+
+        Parameters
+        ----------
+        base : dict[str, Any]
+            Colors the overrides apply to.
+        colors_dict : dict[str, Any] or None
+            Color overrides.
+
+        Returns
+        -------
+        dict[str, Any]
+            The resolved colors.
+        """
+        return merge_palette(base, normalize_colors(colors_dict, base))
 
     def add(
         self,
@@ -568,6 +613,11 @@ class SmartExplainer:
         ValueError
             If the provided file does not contain a valid `SmartExplainer` object.
 
+        Warnings
+        --------
+        Unpickling can execute arbitrary code: only load files you created or fully
+        trust. The type check above runs after unpickling, so it offers no protection.
+
         Example
         -------
         >>> xpl = SmartExplainer.load("path_to_file/xpl.pkl")
@@ -732,8 +782,11 @@ class SmartExplainer:
             Port number for the WebApp server.
             Defaults to `8050` if not specified.
         host : str, optional
-            Host address for the WebApp server.
-            Defaults to local host `"127.0.0.1"`.
+            Address on which the WebApp server listens.
+            Defaults to `"127.0.0.1"` (accessible only from the same machine).
+            Use `"0.0.0.0"` for access through any IPv4 interface, or `"::"`
+            for IPv6. These wildcard addresses are not browser destinations:
+            use a reachable server IP address or hostname instead.
         title_story : str, optional
             Custom title to display in the WebApp interface.
             This title can also be reused in reports or other visualizations.
@@ -762,6 +815,20 @@ class SmartExplainer:
         >>> app = xpl.run_app(port=8050)
         >>> # Stop the app
         >>> app.kill()
+
+        Notes
+        -----
+        If Python and your browser run on the same machine, open the displayed
+        local URL. For access from another machine, listen on a reachable
+        interface (for example, ``host="0.0.0.0"``) and open
+        ``http://<server-ip-or-hostname>:8050/`` in your browser. The hostname
+        must resolve from the browser's machine, and the firewall must allow
+        the port. Only expose this development server on a trusted network.
+
+        If Python runs in a remote notebook, container, or VM, ``localhost``
+        in your browser refers to your own machine, not necessarily the Python
+        host. Use port forwarding, container port publishing, or your notebook
+        platform's proxy URL as appropriate.
         """
         if title_story is not None:
             self.title_story = title_story
@@ -771,21 +838,38 @@ class SmartExplainer:
                 host = DEFAULT_HOST
             if port is None:
                 port = 8050
-            host_name = get_host_name()
             wsgi_server = make_server(host, port, self.smartapp.server)
             server_instance = CustomThread(target=wsgi_server.serve_forever)
 
             def _kill() -> None:
                 wsgi_server.shutdown()
+                wsgi_server.server_close()
                 server_instance.killed = True
 
             cast(Any, server_instance).kill = _kill
-            if host_name is None:
-                host_name = host
-            elif host != DEFAULT_HOST:
-                host_name = host
             server_instance.start()
-            logging.info(f"Your Shapash application run on http://{host_name}:{port}/")
+            port = wsgi_server.server_port
+            try:
+                host_ip = ip_address(host)
+                is_unspecified = host_ip.is_unspecified
+                is_loopback = host_ip.is_loopback
+                browser_host = ("::1" if host_ip.version == 6 else DEFAULT_HOST) if is_unspecified else host
+            except ValueError:
+                is_unspecified = False
+                is_loopback = host.lower().rstrip(".") == "localhost"
+                browser_host = host
+            if ":" in browser_host:
+                browser_host = f"[{browser_host}]"
+            logging.info("To launch Shapash in your browser, open http://%s:%s/", browser_host, port)
+            if is_unspecified:
+                logging.info(
+                    "From another machine, try http://%s:%s/ "
+                    "(hostname must resolve and the port must be open in the firewall).",
+                    get_host_name(),
+                    port,
+                )
+            elif is_loopback:
+                logging.info("Only reachable from this machine. For network access, restart with host='0.0.0.0'.")
             logging.info("Use the method .kill() to down your app.")
             return server_instance
 

@@ -49,6 +49,7 @@ Text data (NLP)
    explainer.nlp_explanation.NlpExplanation
    explainer.nlp_plotter.NlpPlotter
    webapp.nlp_app.NlpWebApp
+   report.nlp_blocks.NlpReportBlocks
    model.HFClassifierModel
    model.HFPipelineModel
    backend.NlpShapBackend

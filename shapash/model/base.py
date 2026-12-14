@@ -30,6 +30,44 @@ from typing import Any, Protocol, cast, runtime_checkable
 import numpy as np
 
 
+def resolve_class_names(given: Sequence[Any] | None, own: Sequence[Any] | None = None) -> list[str] | None:
+    """Return the class names in output-column order, as strings.
+
+    Strings because predictions and ground truth are matched to class names by their string form, and
+    ``list(clf.classes_)`` may hold integers.
+
+    Parameters
+    ----------
+    given : sequence or None
+        The names the caller passed.
+    own : sequence or None
+        The names the model already has, in the order of its output columns.
+
+    Returns
+    -------
+    list[str] or None
+        ``own`` if the model has names, else ``given``.
+
+    Raises
+    ------
+    ValueError
+        If a name appears twice, or if ``given`` is not exactly ``own``: other names, or the same ones in
+        another order, would put results under the wrong class.
+    """
+    given = None if given is None else [str(name) for name in given]
+    own = None if own is None else [str(name) for name in own]
+    if given is not None and own is not None and given != own:
+        raise ValueError(
+            f"label_names {given!r} must be the model's own class names, in the order of its output columns: "
+            f"{own!r}. Leave label_names=None to use them. To rename the classes, name them on the model "
+            "itself, e.g. HFClassifierModel(..., label_names=...)."
+        )
+    names = own if own is not None else given
+    if names is not None and len(set(names)) < len(names):
+        raise ValueError(f"Class names must be distinct, got {names!r}.")
+    return names
+
+
 class TextModel(ABC):
     """Abstract text-classification model — the minimal capability every adapter provides.
 
@@ -44,7 +82,7 @@ class TextModel(ABC):
     task: str = "classification"
 
     def __init__(self, label_names: list[str] | None = None) -> None:
-        self.label_names = label_names
+        self.label_names = resolve_class_names(label_names)
 
     @abstractmethod
     def predict(self, texts: list[str]) -> np.ndarray:

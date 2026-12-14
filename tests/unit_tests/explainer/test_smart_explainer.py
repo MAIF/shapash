@@ -14,6 +14,7 @@ import catboost as cb
 import category_encoders as ce
 import numpy as np
 import pandas as pd
+import pytest
 import shap
 from catboost import CatBoostClassifier, CatBoostRegressor
 from pandas.testing import assert_frame_equal
@@ -26,6 +27,7 @@ from shapash.explainer.multi_decorator import MultiDecorator
 from shapash.explainer.smart_state import SmartState
 from shapash.utils.check import check_model
 from shapash.report.blocks import ReportBlockMixin
+from shapash.style.style_utils import colors_loading
 
 
 def init_sme_to_pickle_test():
@@ -962,11 +964,12 @@ class TestSmartExplainer(unittest.TestCase):
         with patch("shapash.explainer.smart_explainer.colors_loading", return_value={"dummy": {}}), patch(
             "shapash.explainer.smart_explainer.select_palette", return_value={"color_1": "blue", "color_2": "red"}
         ):
-            xpl.define_style(palette_name="custom", colors_dict={"color_2": "green", "color_3": "black"})
+            with pytest.warns(UserWarning, match="Unknown color key 'color_3'"):
+                xpl.define_style(palette_name="custom", colors_dict={"color_2": "green", "color_3": "black"})
 
         assert xpl.colors_dict["color_1"] == "blue"
-        assert xpl.colors_dict["color_2"] == "green"
-        assert xpl.colors_dict["color_3"] == "black"
+        assert xpl.colors_dict["color_2"] == "rgb(0, 128, 0)"
+        assert xpl.colors_dict["color_3"] == "rgb(0, 0, 0)"
         xpl.plot.define_style_attributes.assert_called_once_with(colors_dict=xpl.colors_dict)
 
     def test_define_style_2(self):
@@ -974,6 +977,51 @@ class TestSmartExplainer(unittest.TestCase):
         xpl = SmartExplainer(self.model)
         with self.assertRaisesRegex(ValueError, "At least one of palette_name or colors_dict parameters must be defined"):
             xpl.define_style()
+
+    def test_define_style_override_keeps_palette(self):
+        """An override-only call keeps the palette chosen earlier."""
+        palettes = colors_loading()
+        xpl = SmartExplainer(self.model)
+        xpl.define_style(palette_name="blues")
+        xpl.define_style(colors_dict={"title_color": "rgb(1, 2, 3)"})
+
+        assert xpl.palette_name == "blues"
+        assert xpl.colors_dict["webapp_title"] == palettes["blues"]["webapp_title"]
+        assert xpl.colors_dict["title_color"] == "rgb(1, 2, 3)"
+        assert xpl.plot._style_dict["dict_title"]["font"]["color"] == "rgb(1, 2, 3)"
+
+    def test_define_style_overrides_accumulate(self):
+        """Successive override-only calls keep the earlier overrides, constructor ones included."""
+        xpl = SmartExplainer(self.model, colors_dict={"title_color": "rgb(1, 2, 3)"})
+        xpl.define_style(colors_dict={"axis_color": "rgb(4, 5, 6)"})
+
+        assert xpl.colors_dict["title_color"] == "rgb(1, 2, 3)"
+        assert xpl.colors_dict["axis_color"] == "rgb(4, 5, 6)"
+
+    def test_define_style_palette_switch_resets_overrides(self):
+        """Switching palette discards earlier overrides and applies the ones given with it."""
+        palettes = colors_loading()
+        xpl = SmartExplainer(self.model, colors_dict={"title_color": "rgb(1, 2, 3)"})
+        xpl.define_style(palette_name="blues", colors_dict={"axis_color": "rgb(4, 5, 6)"})
+
+        assert xpl.colors_dict["title_color"] == palettes["blues"]["title_color"]
+        assert xpl.colors_dict["axis_color"] == "rgb(4, 5, 6)"
+        assert xpl.colors_dict["webapp_title"] == palettes["blues"]["webapp_title"]
+
+    def test_define_style_unknown_palette_keeps_state(self):
+        """An unknown palette raises and leaves the current palette in place."""
+        xpl = SmartExplainer(self.model)
+        with self.assertRaisesRegex(ValueError, "Palette unknown not found"):
+            xpl.define_style(palette_name="unknown")
+        assert xpl.palette_name == "default"
+
+    def test_partial_nested_colors_dict(self):
+        """A partial nested override in the constructor keeps the palette's other colors."""
+        default = colors_loading()["default"]
+        xpl = SmartExplainer(self.model, colors_dict={"featureimp_bar": {"1": "rgb(1, 2, 3)"}})
+
+        assert xpl.colors_dict["featureimp_bar"] == {**default["featureimp_bar"], "1": "rgb(1, 2, 3)"}
+        assert xpl.plot._style_dict["dict_featimp_colors"][1]["color"] == "rgb(1, 2, 3)"
 
     def test_check_x_y_attributes_1(self):
         """Unit test check_x_y_attributes with existing and missing attributes."""
@@ -1399,11 +1447,16 @@ class TestSmartExplainer(unittest.TestCase):
         shap_interaction_values = xpl.explainer.get_interaction_values()
         assert shap_interaction_values.shape[0] == df.shape[0]
 
+    def test_get_interaction_values_rejects_empty_selection(self):
+        xpl = SmartExplainer(self.model)
+
+        with self.assertRaisesRegex(ValueError, "Parameter selection must not be empty"):
+            xpl.explainer.get_interaction_values(selection=[])
+
     @patch("shapash.explainer.smart_explainer.SmartApp")
     @patch("shapash.explainer.smart_explainer.CustomThread")
     @patch("shapash.explainer.smart_explainer.make_server")
-    @patch("shapash.explainer.smart_explainer.get_host_name")
-    def test_run_app_1(self, mock_get_host_name, mock_make_server, mock_custom_thread, mock_smartapp):
+    def test_run_app_1(self, mock_make_server, mock_custom_thread, mock_smartapp):
         """
         Test that when y_pred is not given, y_pred is automatically computed.
         """
@@ -1420,8 +1473,7 @@ class TestSmartExplainer(unittest.TestCase):
     @patch("shapash.explainer.smart_explainer.SmartApp")
     @patch("shapash.explainer.smart_explainer.CustomThread")
     @patch("shapash.explainer.smart_explainer.make_server")
-    @patch("shapash.explainer.smart_explainer.get_host_name")
-    def test_run_app_2(self, mock_get_host_name, mock_make_server, mock_custom_thread, mock_smartapp):
+    def test_run_app_2(self, mock_make_server, mock_custom_thread, mock_smartapp):
         """
         Test that when y_target is given
         """
@@ -1433,6 +1485,84 @@ class TestSmartExplainer(unittest.TestCase):
         xpl.compile(contributions=contributions, x=X, y_target=y_true)
         xpl.run_app()
         assert xpl.explainer.y_target is not None
+
+    @patch("shapash.explainer.smart_explainer.SmartApp")
+    @patch("shapash.explainer.smart_explainer.CustomThread")
+    @patch("shapash.explainer.smart_explainer.make_server")
+    @patch("shapash.explainer.smart_explainer.get_host_name", return_value="myhost")
+    def test_run_app_browser_urls(self, mock_get_host_name, mock_make_server, mock_custom_thread, mock_smartapp):
+        xpl = SmartExplainer(self.model)
+        xpl.explainer._case = "regression"
+        mock_make_server.return_value.server_port = 8050
+        cases = [
+            (None, "127.0.0.1", "127.0.0.1"),
+            ("127.0.0.1", "127.0.0.1", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2", "127.0.0.2"),
+            ("localhost", "localhost", "localhost"),
+            ("0.0.0.0", "0.0.0.0", "127.0.0.1"),
+            ("192.0.2.10", "192.0.2.10", "192.0.2.10"),
+            ("myhost", "myhost", "myhost"),
+            ("::1", "::1", "[::1]"),
+            ("0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:1", "[0:0:0:0:0:0:0:1]"),
+            ("::", "::", "[::1]"),
+            ("0:0:0:0:0:0:0:0", "0:0:0:0:0:0:0:0", "[::1]"),
+            ("2001:db8::10", "2001:db8::10", "[2001:db8::10]"),
+        ]
+        for host, bind_host, browser_host in cases:
+            with self.subTest(host=host), self.assertLogs(level="INFO") as logs:
+                mock_get_host_name.reset_mock()
+                app = xpl.run_app(host=host)
+                mock_make_server.assert_called_with(bind_host, 8050, mock_smartapp.return_value.server)
+                output = "\n".join(logs.output)
+                self.assertIn(f"http://{browser_host}:8050/", output)
+                self.assertNotIn("http://0.0.0.0:", output)
+                self.assertNotIn("http://::", output)
+                if host in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+                    mock_get_host_name.assert_called_once_with()
+                    self.assertIn("From another machine, try http://myhost:8050/", output)
+                    self.assertIn("firewall", output)
+                    self.assertNotIn("proxy URL", output)
+                elif host in (None, "127.0.0.1", "127.0.0.2", "localhost", "::1", "0:0:0:0:0:0:0:1"):
+                    mock_get_host_name.assert_not_called()
+                    self.assertIn("Only reachable from this machine", output)
+                    self.assertIn("restart with host='0.0.0.0'", output)
+                    self.assertNotIn("firewall", output)
+                else:
+                    mock_get_host_name.assert_not_called()
+                    self.assertNotIn("restart", output)
+                    self.assertNotIn("firewall", output)
+                self.assertIn("Use the method .kill()", output)
+                self.assertIs(app, mock_custom_thread.return_value)
+                app.kill()
+                self.assertTrue(app.killed)
+        self.assertEqual(mock_custom_thread.return_value.start.call_count, len(cases))
+        self.assertEqual(mock_make_server.return_value.shutdown.call_count, len(cases))
+        self.assertEqual(mock_make_server.return_value.server_close.call_count, len(cases))
+
+    @patch("shapash.explainer.smart_explainer.SmartApp")
+    @patch("shapash.explainer.smart_explainer.CustomThread")
+    @patch("shapash.explainer.smart_explainer.make_server")
+    @patch("shapash.explainer.smart_explainer.get_host_name", return_value="myhost")
+    def test_run_app_browser_url_uses_bound_port(
+        self, mock_get_host_name, mock_make_server, mock_custom_thread, mock_smartapp
+    ):
+        xpl = SmartExplainer(self.model)
+        xpl.explainer._case = "regression"
+        for requested_port, bound_port in [(8060, 8060), (0, 49152)]:
+            mock_make_server.return_value.server_port = bound_port
+            for host in (None, "0.0.0.0", "::"):
+                with self.subTest(port=requested_port, host=host), self.assertLogs(level="INFO") as logs:
+                    xpl.run_app(port=requested_port, host=host)
+                    mock_make_server.assert_called_with(
+                        host or "127.0.0.1", requested_port, mock_smartapp.return_value.server
+                    )
+                    browser_host = "[::1]" if host == "::" else "127.0.0.1"
+                    output = "\n".join(logs.output)
+                    self.assertIn(f"http://{browser_host}:{bound_port}/", output)
+                    if host in ("0.0.0.0", "::"):
+                        self.assertIn(f"http://myhost:{bound_port}/", output)
+                    else:
+                        self.assertNotIn("myhost", output)
 
     @patch("shapash.explainer.smart_explainer.generate_smart_report")
     def test_generate_report(self, mock_generate_report):

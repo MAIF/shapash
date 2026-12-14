@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from plotly import graph_objs as go
@@ -33,6 +34,59 @@ def _emphasis_colorscale(colors: Sequence[str], gamma: float = _EMPHASIS_GAMMA) 
         return [[0.0, stops[0]], [1.0, stops[0]]]
     last = len(stops) - 1
     return [[(i / last) ** gamma, color] for i, color in enumerate(stops)]
+
+
+def _matrix_heatmaps(
+    z: np.ndarray,
+    text: np.ndarray,
+    colorscale: Sequence[str] | str,
+    colorbar: dict,
+    emphasize_off_diagonal: bool,
+    **common: Any,
+) -> list[go.Heatmap]:
+    """Heatmap trace(s) for a square class-by-class matrix, shared with the noise matrix.
+
+    With *emphasize_off_diagonal*, the diagonal is drawn in faint grey and the off-diagonal cells
+    get their own *colorscale*, eased and scaled to the largest off-diagonal value, so a dominant
+    diagonal cannot flatten them to the palest shade. Otherwise a single trace colours every cell.
+    *common* is passed to every trace (axes, hover text, customdata).
+    """
+    common["texttemplate"] = "%{text}"
+    if not emphasize_off_diagonal:
+        scale = list(colorscale) if not isinstance(colorscale, str) else colorscale
+        return [go.Heatmap(z=z, text=text, name="cells", colorscale=scale, colorbar=colorbar, **common)]
+
+    diagonal_mask = np.eye(z.shape[0], dtype=bool)
+    # NaN renders transparent, so the two traces interleave into one matrix with no overlap.
+    diag_z = np.where(diagonal_mask, z, np.nan)
+    off_z = np.where(diagonal_mask, np.nan, z)
+    off_max = np.nanmax(off_z)
+    if not np.isfinite(off_max) or off_max <= 0:
+        off_max = 1.0  # a matrix with no errors at all: avoid a degenerate zmin == zmax scale
+    return [
+        go.Heatmap(
+            z=diag_z,
+            text=np.where(diagonal_mask, text, ""),
+            name="correct",
+            colorscale=_DIAGONAL_COLORSCALE,
+            showscale=False,
+            textfont=dict(color="rgb(110, 113, 116)"),
+            hoverongaps=False,
+            **common,
+        ),
+        go.Heatmap(
+            z=off_z,
+            text=np.where(diagonal_mask, "", text),
+            name="errors",
+            colorscale=_emphasis_colorscale(colorscale) if not isinstance(colorscale, str) else colorscale,
+            zmin=0,
+            zmax=off_max,
+            colorbar=colorbar,
+            textfont=dict(color="rgb(50, 50, 50)"),
+            hoverongaps=False,
+            **common,
+        ),
+    ]
 
 
 def plot_confusion_matrix(
@@ -119,63 +173,23 @@ def plot_confusion_matrix(
     customdata = customdata_arr.tolist()
 
     hovertemplate = "true: %{y}<br>predicted: %{x}<br>" + hover_val + "<extra></extra>"
-    common = dict(
-        x=labels,
-        y=labels,
-        customdata=customdata,
-        texttemplate="%{text}",
-        hovertemplate=hovertemplate,
-        # Hairline gaps turn the matrix into distinct tiles, which reads as "clickable".
-        xgap=2,
-        ygap=2,
+    emphasize = emphasize_off_diagonal and n > 1
+    colorbar = dict(
+        title=f"errors<br>({colorbar_title})" if emphasize else colorbar_title, tickformat=colorbar_tickformat
     )
-
-    fig = go.Figure()
-    if emphasize_off_diagonal and n > 1:
-        diagonal_mask = np.eye(n, dtype=bool)
-        # NaN renders transparent, so the two traces interleave into one matrix with no overlap.
-        diag_z = np.where(diagonal_mask, z, np.nan)
-        off_z = np.where(diagonal_mask, np.nan, z)
-        off_max = np.nanmax(off_z)
-        if not np.isfinite(off_max) or off_max <= 0:
-            off_max = 1.0  # a matrix with no errors at all: avoid a degenerate zmin == zmax scale
-        fig.add_trace(
-            go.Heatmap(
-                z=diag_z,
-                text=np.where(diagonal_mask, text, ""),
-                name="correct",
-                colorscale=_DIAGONAL_COLORSCALE,
-                showscale=False,
-                textfont=dict(color="rgb(110, 113, 116)"),
-                hoverongaps=False,
-                **common,
-            )
+    fig = go.Figure(
+        _matrix_heatmaps(
+            z,
+            text,
+            colorscale,
+            colorbar,
+            emphasize,
+            x=labels,
+            y=labels,
+            customdata=customdata,
+            hovertemplate=hovertemplate,
         )
-        fig.add_trace(
-            go.Heatmap(
-                z=off_z,
-                text=np.where(diagonal_mask, "", text),
-                name="errors",
-                colorscale=_emphasis_colorscale(colorscale) if not isinstance(colorscale, str) else colorscale,
-                zmin=0,
-                zmax=off_max,
-                colorbar=dict(title=f"errors<br>({colorbar_title})", tickformat=colorbar_tickformat),
-                textfont=dict(color="rgb(50, 50, 50)"),
-                hoverongaps=False,
-                **common,
-            )
-        )
-    else:
-        fig.add_trace(
-            go.Heatmap(
-                z=z,
-                text=text,
-                name="cells",
-                colorscale=list(colorscale) if not isinstance(colorscale, str) else colorscale,
-                colorbar=dict(title=colorbar_title, tickformat=colorbar_tickformat),
-                **common,
-            )
-        )
+    )
 
     size = max(360, 90 * n + 120)
     # The x-axis sits on top, so keep room for its labels even without a title. With a title,

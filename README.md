@@ -41,6 +41,7 @@ Shapash is suitable for Regression, Binary Classification and Multiclass problem
 ## 🌱 Documentation and resources
 
 - Readthedocs: [![documentation badge](https://readthedocs.org/projects/shapash/badge/?version=stable)](https://shapash.readthedocs.io/en/stable/)
+- [Project showcase](https://maif.github.io/shapash/)
 - [Video presentation for french speakers](https://www.youtube.com/watch?v=r1R_A9B9apk)
 - Articles:
   - [Understand your model with Shapash - Towards AI](https://pub.towardsai.net/shapash-making-ml-models-understandable-by-everyone-8f96ad469eb3)
@@ -57,7 +58,7 @@ A selection of the most notable features introduced in Shapash. See the [GitHub 
 
 | Version | New Feature | Description | Tutorial |
 |:-------:|:-----------:|:-----------:|:--------:|
-| Preview | NLP explainability | Explain text classifiers at the token level, with a webapp, a What-if Lab (counterfactuals) and label-noise detection. Opt-in: `pip install shapash[nlp]` | [notebook](https://github.com/MAIF/shapash/blob/develop/tutorial/nlp/overview.ipynb) |
+| 2.11.x | NLP explainability | Explain text classifiers with a webapp, an HTML report, a What-if Lab (counterfactuals) and label-noise detection. Opt-in: `pip install shapash[nlp]` | [notebook](https://github.com/MAIF/shapash/blob/develop/tutorial/nlp/overview.ipynb) |
 | 2.10.x | Smart Report redesign <br> Waterfall local plot | Modular block-based report with default classification and regression layouts, configurable via YAML. <br>`local_plot` can display contributions as a waterfall from the model baseline. New contribution-weighted correlation plot and lift curve | [<img src="https://raw.githubusercontent.com/MAIF/shapash/master/docs/_static/report-icon.png" width="50" title="shapash-report">](https://github.com/MAIF/shapash/blob/master/tutorial/generate_report/tuto-shapash-regression-report.ipynb) |
 | 2.8.x | WebApp explainability views <br> [Demo](https://shapash-demo.ossbymaif.fr/) | New Global–Local Feature Importance and Clusters by Explainability views in the webapp | [<img src="https://raw.githubusercontent.com/MAIF/shapash/master/docs/_static/webapp.png" width="50" title="webapp">](https://github.com/MAIF/shapash/blob/master/tutorial/tutorial01-Shapash-Overview-Launch-WebApp.ipynb) |
 | 2.7.x | Feature importance by subpopulation | Pagination over all features, local importance divergence metric and feature importance curve | [notebook](https://github.com/MAIF/shapash/blob/master/tutorial/plots_and_charts/tuto-plot03-features-importance.ipynb) |
@@ -143,7 +144,16 @@ the tabular API is unchanged and the default install pulls no NLP dependency.
 - **Local and global views**: sentence highlights and waterfall plots for one text; word importance, word profiles and a confusion matrix with per-error word analysis for the whole corpus
 - **What-if Lab**: edit a text and see the live prediction, and get auto-generated minimal word changes (counterfactuals) that flip it
 - **Dataset exploration**: embeddings scatter plot, similar examples, and label-noise detection that tells label errors from model errors
+- **HTML report**: a standalone document on the model, its performance, its most influential words, its errors, the classes it confuses and its robustness to small edits. The layout is configurable via YAML
 - **Portable results**: `explain()` returns a model-free artifact that can be saved and reloaded on its own (no pickle), and explored in a dedicated Dash webapp
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MAIF/shapash/develop/docs/_static/nlp_webapp_demo.gif" width="800" alt="NLP webapp demo">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MAIF/shapash/develop/docs/_static/nlp_report.gif" width="800" alt="NLP report demo">
+</p>
 
 Works with encoder-based single-label classifiers (BERT, DistilBERT, RoBERTa, DeBERTa, CamemBERT, XLM-R...) from Hugging Face,
 sentence-transformers or plain PyTorch.
@@ -159,12 +169,16 @@ xpl = NlpExplainer(model, label_names=labels)
 explanations = xpl.explain(["i am so happy today", "i feel terrified"])
 
 explanations.plot.word_importance()  # corpus-level word importance
+explanations.generate_report("report.html")  # standalone HTML report
 xpl.run_app(explanations)  # interactive webapp
 ```
 
-Install it with `pip install "shapash[nlp]"`. Learn more in the [overview notebook](https://github.com/MAIF/shapash/blob/develop/tutorial/nlp/overview.ipynb),
+Install it with `pip install "shapash[nlp]"`, or `pip install "shapash[nlp,report]"` to generate the report too.
+Pass the true labels to `explain()` as `y` to get the performance and error sections.
+
+Learn more in the [overview notebook](https://github.com/MAIF/shapash/blob/develop/tutorial/nlp/overview.ipynb),
 the [technical documentation](https://github.com/MAIF/shapash/blob/develop/docs/wiki/NLP-Explainability.md)
-and the [demo app](https://github.com/MAIF/shapash/blob/develop/demo/README.md).
+and the [serving script](https://github.com/MAIF/shapash/blob/develop/scripts/nlp/README.md).
 
 ## 🛠 Installation
 

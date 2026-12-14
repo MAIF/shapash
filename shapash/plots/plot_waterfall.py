@@ -161,7 +161,7 @@ def plot_waterfall(
 
     fig.update_layout(
         title=dict(text=title, x=0.5),
-        xaxis_title="SHAP contribution",
+        xaxis_title="Contribution",
         height=max(300, 36 * n_bars + 100),
         width=width,
         plot_bgcolor="white",

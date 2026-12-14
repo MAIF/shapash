@@ -10,7 +10,9 @@ itself keeps no compiled batch.
 from __future__ import annotations
 
 import logging
+import re
 import threading
+import warnings
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -32,12 +34,19 @@ from shapash.compute.embedding_store import EmbeddingStore
 from shapash.compute.embeddings import Embedding
 from shapash.compute.generators.ablation_flip import AblationFlipGenerator
 from shapash.compute.generators.base import Counterfactual, CounterfactualGenerator, Field
+from shapash.compute.generators.cf_utils import display_form, format_edit
 from shapash.compute.generators.hotflip import HotFlipGenerator
 from shapash.compute.hashing import hash_corpus
 from shapash.compute.retrieval.similar_examples import Neighbor, SimilarExampleRetriever
 from shapash.explainer.nlp_explanation import NlpExplanation
-from shapash.model.base import SupportsEmbeddings, SupportsTokenization, TextModel, has_capabilities
-from shapash.model.hf import HFPipelineModel
+from shapash.model.base import (
+    SupportsEmbeddings,
+    SupportsTokenization,
+    TextModel,
+    has_capabilities,
+    resolve_class_names,
+)
+from shapash.model.hf import HFPipelineModel, _probs_from_pipeline_output
 from shapash.webapp.nlp_app import NlpWebApp
 from shapash.webapp.utils.launch import RunningApp
 
@@ -56,6 +65,23 @@ def _looks_like_pipeline(model: object) -> bool:
 
 def _cache_file(data_hash: str, cache_dir: Path) -> Path:
     return cache_dir / f"{data_hash}.xpl"
+
+
+_RELEASE_RE = re.compile(r"\d+\.\d+\.\d+")
+
+
+def _cache_release() -> str:
+    """The shapash release (``major.minor.patch``) that scopes explanation cache entries.
+
+    Every release, patch releases included, gets its own entries: a patch may fix how a backend
+    computes, and a stale entry looks exactly like a correct one. Anything after the patch number is
+    dropped, so a release candidate shares the final release's entries, and a development build
+    (``2.10.1.dev13+g<hash>.d<date>``) keeps one key across commits and days instead of missing on
+    each. A source tree that was never installed has no parsable version and falls back to the raw
+    string.
+    """
+    match = _RELEASE_RE.match(__version__)
+    return match.group() if match else __version__
 
 
 def _load_cached(cache_path: Path | None) -> NlpExplanation | None:
@@ -78,11 +104,36 @@ def _load_cached(cache_path: Path | None) -> NlpExplanation | None:
         return None
 
 
+def _canonical(value: Any) -> Any:
+    """``value`` with every dict replaced by its sorted items, recursively — for a stable cache key.
+
+    Two logically identical settings written in a different order (``{"x": 1, "y": 2}`` and
+    ``{"y": 2, "x": 1}``) then have the same ``repr``.
+    """
+    if isinstance(value, dict):
+        return tuple(sorted(((str(k), _canonical(v)) for k, v in value.items()), key=lambda kv: kv[0]))
+    if isinstance(value, list | tuple):
+        return tuple(_canonical(v) for v in value)
+    return value
+
+
+def _prediction_frame(probs: np.ndarray, label_names: list[str] | None, index: pd.Index) -> pd.DataFrame:
+    """The predicted class (``"prediction"``), then one probability column per class."""
+    names = list(label_names) if label_names else [str(i) for i in range(probs.shape[1])]
+    if len(names) != probs.shape[1]:
+        raise ValueError(f"label_names has {len(names)} entries but the model returned {probs.shape[1]} columns.")
+    result = pd.DataFrame(probs, index=index, columns=names)
+    result.insert(0, "prediction", pd.Series([names[i] for i in probs.argmax(axis=1)], index=index))
+    return result
+
+
 class NlpExplainer:
     """Minimal explainer for text classification — token-level contributions.
 
-    Uses ``NlpShapBackend`` by default.  Pass a pre-built backend instance to
-    switch to a different explainer (e.g. ``NlpLimeBackend``).
+    Uses ``NlpShapBackend`` by default.  Pass a backend instance to switch to a different
+    explanation method (e.g. ``NlpLimeBackend``) or to change its settings. A backend holds settings
+    only: the explainer binds a fresh copy of it to ``model`` (and ``label_names``), so the instance
+    passed in is never modified and can be reused across explainers.
 
     Parameters
     ----------
@@ -92,12 +143,13 @@ class NlpExplainer:
         probabilities (then pass ``label_names`` in the same column order). A bare callable cannot
         drive the What-if Lab or similar-examples panels, which need a ``TextModel``.
     label_names : list[str], optional
-        Class names in the same order as the model output columns.
-        Used in plot titles and the webapp class selector.
+        Class names in the order of the model's output columns, used in plot titles and the webapp class
+        selector. Only needed when ``model`` does not know them, as a bare callable. Nothing can check
+        their order then.
     backend : NlpBackend, optional
-        Pre-built backend instance.  When provided, ``explainer_args`` and
-        ``explainer_compute_args`` are ignored — configure the backend directly
-        before passing it in.  Defaults to ``NlpShapBackend``.
+        The explanation method and its settings, e.g. ``NlpShapBackend(output_space="logit")`` or
+        ``NlpLimeBackend(explainer_compute_args={"num_samples": 3000})``. Defaults to
+        ``NlpShapBackend()``.
     cf_generator : CounterfactualGenerator, optional
         Counterfactual generator driving the webapp's "What-if Lab" panel and
         :meth:`generate_counterfactuals` — finds the smallest text edit that flips the model's
@@ -107,10 +159,20 @@ class NlpExplainer:
         forward-pass-only ``AblationFlipGenerator`` works even on a prediction-only pipeline — is
         auto-registered (see :meth:`available_cf_generators`), so the webapp can switch between
         them live; the first one becomes the default/active generator (:attr:`cf_generator`).
-    explainer_args : dict, optional
-        Forwarded to ``NlpShapBackend.__init__`` when no ``backend`` is given.
-    explainer_compute_args : dict, optional
-        Forwarded to ``NlpShapBackend.__init__`` when no ``backend`` is given.
+
+    Attributes
+    ----------
+    backend : NlpBackend
+        The backend bound to ``model``: a fitted copy of the one passed in.
+
+    Raises
+    ------
+    TypeError
+        If the backend cannot explain ``model`` (a missing capability, or a logit space the model
+        cannot return).
+    ValueError
+        If ``label_names`` has duplicates, or is not exactly the class names of a model that has its own,
+        in the same order.
 
     Examples
     --------
@@ -123,8 +185,7 @@ class NlpExplainer:
 
     A bare scoring function works too — any callable mapping ``list[str]`` to an
     ``(n_texts, n_classes)`` probability array — here an sklearn text classifier explained with LIME.
-    The same callable goes to both the backend and the explainer, and ``label_names`` must follow the
-    array's column order:
+    ``label_names`` must follow the array's column order:
 
     >>> from sklearn.feature_extraction.text import TfidfVectorizer
     >>> from sklearn.linear_model import LogisticRegression
@@ -133,49 +194,37 @@ class NlpExplainer:
     >>> clf = make_pipeline(TfidfVectorizer(), LogisticRegression()).fit(train_texts, train_labels)
     >>> classifier_fn = clf.predict_proba
     >>> label_names = list(clf.classes_)
-    >>> lime_backend = NlpLimeBackend(classifier_fn, label_names=label_names)
-    >>> xpl = NlpExplainer(classifier_fn, label_names=label_names, backend=lime_backend)
+    >>> xpl = NlpExplainer(classifier_fn, label_names=label_names, backend=NlpLimeBackend())
     >>> explanation = xpl.explain(texts)
     """
 
     def __init__(
         self,
-        model,
+        model: Any,
         label_names: list[str] | None = None,
         backend: NlpBackend | None = None,
         cf_generator: CounterfactualGenerator | None = None,
-        explainer_args: dict | None = None,
-        explainer_compute_args: dict | None = None,
     ) -> None:
         self.model = model
-        self.label_names = label_names
 
         # Wrap the model in a capability-aware TextModel adapter when possible. A raw HuggingFace
         # pipeline becomes an HFPipelineModel (predict-only); a TextModel is used as-is; anything
         # else (e.g. a LIME classifier_fn) leaves _text_model as None and the legacy path is kept.
         if isinstance(model, TextModel):
             self._text_model: TextModel | None = model
-            if label_names is None:
-                self.label_names = model.label_names
         elif _looks_like_pipeline(model):
             self._text_model = HFPipelineModel(model, label_names)
         else:
             self._text_model = None
+        self.label_names = resolve_class_names(label_names, getattr(self._text_model, "label_names", None))
 
-        # Default backend only when the caller brought none. Building it reads the model's SHAP surface
-        # (its token ids when it exposes them; otherwise ``shap_callable`` + its companion
-        # ``shap_masker``, see ``NlpShapBackend``) — which must not happen when an explicit backend
-        # makes that surface unused, or an adapter that never intends to be explained by SHAP could not
-        # be used at all.
-        if backend is not None:
-            self.backend: NlpBackend = backend
-        else:
-            self.backend = NlpShapBackend(
-                model=self._text_model if self._text_model is not None else model,
-                label_names=self.label_names,
-                explainer_args=explainer_args or {},
-                explainer_compute_args=explainer_compute_args or {},
-            )
+        # The explainer owns the model: the backend is bound here, once, on a fresh copy built from
+        # its settings — never the caller's instance, which stays unbound and reusable. A copy from
+        # get_params, not sklearn's clone: clone deep-copies every setting, and a masker (holding a
+        # tokenizer) or an explainer_args model would be duplicated in memory for nothing.
+        settings = backend if backend is not None else NlpShapBackend()
+        target = self._text_model if self._text_model is not None else model
+        self.backend: NlpBackend = type(settings)(**settings.get_params(deep=False)).fit(target, self.label_names)
 
         # Counterfactual generators: explicit > auto-discovered > none. An explicit ``cf_generator``
         # is used verbatim (no surprise additions). Otherwise every built-in compatible with the model
@@ -311,6 +360,7 @@ class NlpExplainer:
         X: list[str] | pd.Series,
         y: list | pd.Series | None = None,
         cache_dir: str | Path | None = None,
+        recompute: bool = False,
     ) -> NlpExplanation:
         """Compute token-level contributions and model predictions, and return them as an artifact.
 
@@ -348,6 +398,13 @@ class NlpExplainer:
             default. One directory can be shared across models and backends: the hash identifies
             them, so entries cannot collide. Needs a model with an identity — a ``TextModel`` or a
             pipeline; a bare scoring callable raises ``ValueError``.
+        recompute : bool, optional
+            Skip both the in-memory and the disk cache and run the backend again, then store the
+            fresh result in their place. The previous entry is only overwritten once the new one is
+            computed, so a failed recompute leaves it in place. Use it when a cached result may be
+            stale, for example after changing backend code on a development build, whose version
+            does not change between commits, or to draw again from a sampling backend such as LIME.
+            Default ``False``.
 
         Returns
         -------
@@ -370,15 +427,16 @@ class NlpExplainer:
         # ``_COMPUTED_FIELDS`` half is meaningful here — its own texts/index/y_true belong to
         # whoever computed it first. See ``relabelled`` at the return below.
         cached = getattr(self, "_computed_cache", None)
-        if cached is not None and cached[0] == new_hash:
+        if not recompute and cached is not None and cached[0] == new_hash:
             computed = cached[1]
         else:
             cache_path = _cache_file(new_hash, Path(cache_dir)) if cache_dir is not None else None
-            computed = _load_cached(cache_path)
+            computed = None if recompute else _load_cached(cache_path)
 
             if computed is None:
-                contributions = self.backend.run_explainer(text_list)
+                # First, because it is fast and checks the class names against the model's outputs.
                 pred_df = self._predict(text_list, texts.index)
+                contributions = self.backend.run_explainer(text_list)
                 y_pred, y_prob = pred_df["prediction"], pred_df.drop(columns=["prediction"])
                 backend_cls = type(self.backend)
                 computed = NlpExplanation(
@@ -390,7 +448,8 @@ class NlpExplainer:
                     y_pred=y_pred,
                     y_prob=y_prob,
                     y_true=None,
-                    label_names=self.label_names,
+                    # A pipeline whose config names no class only reveals them with its first prediction.
+                    label_names=self.label_names or getattr(getattr(self, "_text_model", None), "label_names", None),
                     folds_case=self._folds_case(),
                     backend_name=backend_cls.name,
                     is_additive=backend_cls.is_additive,
@@ -398,7 +457,7 @@ class NlpExplainer:
                     # Off the instance, not the class: a backend may choose its space per instance.
                     output_space=self.backend.output_space,
                     is_signed=backend_cls.is_signed,
-                    baseline_token=getattr(self.backend, "baseline_token", None),
+                    baseline_token=self.backend.baseline_token_,
                     model_id=getattr(self._text_model, "checkpoint", None),
                     architecture=getattr(self._text_model, "architecture", None),
                 )
@@ -429,7 +488,17 @@ class NlpExplainer:
         # the ground truth of whichever call populated it. ``relabelled`` swaps in this caller's:
         # NlpExplanation owns the split between the fields a content key determines and the fields
         # it cannot, so that list stays next to the fields rather than being restated here.
-        return computed.relabelled(texts, y_true=y_series)
+        explanation = computed.relabelled(texts, y_true=y_series)
+        if y_series is not None:
+            known = {*explanation.label_to_idx, *explanation.y_pred.astype(str)}
+            unknown = sorted(set(y_series.dropna().astype(str)) - known)
+            if unknown:
+                warnings.warn(
+                    f"{len(unknown)} ground truth label(s) are not classes of the model, so no prediction can "
+                    f"match them: {unknown[:10]!r}. The classes are {list(explanation.label_to_idx)[:10]!r}.",
+                    stacklevel=2,
+                )
+        return explanation
 
     def cache_path(self, x: list[str] | pd.Series, cache_dir: str | Path) -> Path:
         """Return the file :meth:`explain` would read/write for ``x`` under ``cache_dir``.
@@ -521,7 +590,7 @@ class NlpExplainer:
     def compute_projection(
         self,
         explanation: NlpExplanation,
-        reducer=None,
+        reducer: Any = None,
         cache_dir: str | Path | None = None,
         recompute: bool = False,
         **fit_transform_kwargs: Any,
@@ -907,6 +976,154 @@ class NlpExplainer:
         with self._compute_guard():  # generators tokenize / run the model — same serialization
             return gen.generate(text, config=config)
 
+    def counterfactual_audit(
+        self,
+        explanation: NlpExplanation,
+        n: int = 100,
+        generator: str = "ablation_flip",
+        max_ablations: int = 3,
+        seed: int = 0,
+    ) -> pd.DataFrame:
+        """Search the smallest edit that changes the prediction, on a random sample of texts.
+
+        The model-dependent half of the report's robustness block: run it once, then pass the result
+        to :meth:`NlpExplanation.generate_report(counterfactuals=...)
+        <shapash.explainer.nlp_explanation.NlpExplanation.generate_report>`, which needs no model.
+
+        Parameters
+        ----------
+        explanation : NlpExplanation
+            The result of :meth:`explain` for the batch to audit.
+        n : int, default=100
+            Number of texts, drawn at random so that the share of changed predictions estimates the
+            whole batch's. All of them when the batch is smaller.
+        generator : str, default="ablation_flip"
+            ``name`` of one of :meth:`available_cf_generators`. The default removes words and needs
+            forward passes only.
+        max_ablations : int, default=3
+            Most words edited at once in a text.
+        seed : int, default=0
+            Seed of the random draw.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per audited text: ``sample`` (its position in ``explanation``), ``text``,
+            ``label`` and ``prob`` (the original prediction), ``n_edits`` (``0`` when no edit of up to
+            ``max_ablations`` words was found to change it), ``words`` (the edited words, lowercase),
+            ``edits`` (the same as displayed, e.g. ``["−hated"]``), ``new_text``, ``new_label`` and
+            ``new_prob``.
+
+        Notes
+        -----
+        The search is limited to the generator's ``max_candidate_positions`` most promising words, so
+        ``n_edits == 0`` means "none found", not "none exists".
+
+        Examples
+        --------
+        >>> audit = xpl.counterfactual_audit(explanation)                      # doctest: +SKIP
+        >>> explanation.generate_report("report.html", counterfactuals=audit)  # doctest: +SKIP
+        """
+        gen = self._select_cf_generator(generator)
+        # Each generator reads its own name for the size limit and ignores the other one.
+        config = {"num_examples": 1, "max_ablations": max_ablations, "max_flips": max_ablations}
+        rng = np.random.default_rng(seed)
+        samples = np.sort(rng.choice(explanation.n_samples, size=min(n, explanation.n_samples), replace=False))
+        records = []
+        for sample in samples:
+            text = str(explanation.texts.iloc[sample])
+            found = self.generate_counterfactuals(text, config=config, generator=generator)
+            record = {
+                "sample": int(sample),
+                "text": text,
+                "label": str(explanation.y_pred.iloc[sample]),
+                "prob": float("nan") if explanation.y_prob is None else float(explanation.y_prob.iloc[sample].max()),
+                "n_edits": 0,
+                "words": [],
+                "edits": [],
+                "new_text": None,
+                "new_label": None,
+                "new_prob": float("nan"),
+            }
+            if found:
+                cf = found[0]
+                model = cast("SupportsTokenization", cast("CounterfactualGenerator", gen).model)
+                words = [display_form(model, old) for _, old, _ in cf.substitutions]
+                replacements = [display_form(model, new) if new else "" for _, _, new in cf.substitutions]
+                record |= {
+                    "n_edits": len(words),
+                    "words": words,
+                    "edits": [format_edit(old, new) for old, new in zip(words, replacements, strict=True)],
+                    "new_text": cf.new_text,
+                    "new_label": cf.new_label,
+                    "new_prob": cf.new_prob,
+                }
+            records.append(record)
+        return pd.DataFrame(records)
+
+    def neighbor_audit(
+        self, explanation: NlpExplanation, rows: list[int] | None = None, top_k: int = 5
+    ) -> pd.DataFrame:
+        """Retrieve the labelled reference examples nearest to each explained text.
+
+        The model-dependent half of the report's similar training examples: run it once, then pass
+        the result to :meth:`NlpExplanation.generate_report(neighbors=...)
+        <shapash.explainer.nlp_explanation.NlpExplanation.generate_report>`, which needs no model.
+
+        Parameters
+        ----------
+        explanation : NlpExplanation
+            The result of :meth:`explain` for the batch to audit.
+        rows : list of int, optional
+            Positions of the texts to look up. Defaults to all of them: the report compares the errors
+            with the correct predictions.
+        top_k : int, default=5
+            Neighbours per text. A reference example with the very same text is skipped.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per (text, neighbour), nearest first: ``sample`` (position in ``explanation``),
+            ``text``, ``rank`` (from 1), ``score`` (cosine similarity), ``neighbor_text`` and
+            ``neighbor_label``.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`fit` was not given a labelled reference corpus, or the model cannot embed.
+
+        Notes
+        -----
+        Neighbours are compared in the model's own ``embedding_space``, the one that feeds its
+        classifier head by default, so they mostly carry the label it predicts, right or wrong. They
+        explain a prediction; they do not confirm it.
+
+        Examples
+        --------
+        >>> xpl.fit(train_texts, y=train_labels)                        # doctest: +SKIP
+        >>> audit = xpl.neighbor_audit(explanation)                     # doctest: +SKIP
+        >>> explanation.generate_report("report.html", neighbors=audit)  # doctest: +SKIP
+        """
+        retriever = getattr(self, "_retriever", None)
+        if retriever is None or retriever.reference_labels is None:
+            raise RuntimeError(
+                "neighbor_audit() needs a labelled reference corpus and an embedding-capable model: "
+                "call fit(train_texts, y=train_labels) first."
+            )
+        if rows is None:
+            rows = list(range(explanation.n_samples))
+        texts = [str(explanation.texts.iloc[row]) for row in rows]
+        with self._compute_guard():  # embed() tokenizes — serialize against the live compute ops
+            found = retriever.query_many(texts, top_k=top_k, exclude_self=True)
+        return pd.DataFrame(
+            [
+                (int(row), text, rank, neighbor.score, neighbor.text, str(neighbor.label))
+                for row, text, neighbors in zip(rows, texts, found, strict=True)
+                for rank, neighbor in enumerate(neighbors, start=1)
+            ],
+            columns=["sample", "text", "rank", "score", "neighbor_text", "neighbor_label"],
+        )
+
     def cf_config_spec(self, generator: str | None = None) -> dict[str, Field]:
         """Return the tunable config spec of the selected (or active) generator, empty when none."""
         gen = self._select_cf_generator(generator)
@@ -931,11 +1148,13 @@ class NlpExplainer:
         The cached explanation is a function of the texts **and** of everything that scores them,
         so all of it belongs in the key: the model's own identity declaration
         (:attr:`~shapash.model.base.TextModel.model_id` — checkpoint, pooling, normalization, head
-        weights), the backend's registered ``name``, its explainer settings, the explanation space,
-        baseline token and masking it reports (constructor choices, not class constants — a
-        probability-space and a logit-space ``nlp_shap`` share every other part of the key), and
-        ``label_names`` (which fixes the column order of ``y_prob``). The shapash version is in it too: a
-        release may change how backends compute or cut units, and must not read an older one's entries.
+        weights), the backend's registered ``name`` and its settings (``get_params``: everything
+        else the backend does follows from them and the model), and ``label_names`` (which fixes the
+        column order of ``y_prob``). A setting that is an object without a stable ``repr`` (a custom
+        ``masker=``) changes the key from one session to the next: such an entry is recomputed, never
+        mixed up with another. The shapash release (``major.minor.patch``, see :func:`_cache_release`)
+        is in it too: any release may change how backends compute or cut units, and must not read an
+        older one's entries.
 
         Keying on the texts alone — as this once did — means swapping the backend (SHAP -> LIG),
         the model, or the label order and pointing at the same ``cache_dir`` silently reloads the
@@ -949,16 +1168,10 @@ class NlpExplainer:
         backend = getattr(self, "backend", None)
         backend_id = "none"
         if backend is not None:
-            # Sorted repr, so two logically identical configs written in a different order agree.
-            args = sorted(getattr(backend, "explainer_args", {}).items())
-            compute_args = sorted(getattr(backend, "explainer_compute_args", {}).items())
-            space = getattr(backend, "output_space", None)
-            baseline = getattr(backend, "baseline_token", None)
-            # How SHAP masks (token ids or strings) changes its values, and an explicit ``masker=``
-            # selects the string path without touching any other part of the key.
-            masking = getattr(backend, "masking", None)
-            backend_id = f"{type(backend).name}:{args!r}:{compute_args!r}:{space}:{baseline!r}:{masking}"
-        return hash_corpus(text_list, f"{__version__}|{model_id}|{backend_id}|{self.label_names!r}")
+            # Display-only settings (a progress bar) never change the numbers, so they stay out.
+            params = {k: v for k, v in backend.get_params(deep=False).items() if k not in type(backend).display_params}
+            backend_id = f"{type(backend).name}:{_canonical(params)!r}"
+        return hash_corpus(text_list, f"{_cache_release()}|{model_id}|{backend_id}|{self.label_names!r}")
 
     def _require_text_model(self) -> TextModel:
         text_model = getattr(self, "_text_model", None)
@@ -993,11 +1206,7 @@ class NlpExplainer:
         text_model = getattr(self, "_text_model", None)
         if text_model is not None:
             probs = text_model.predict(text_list)
-            names = text_model.label_names or self.label_names or [str(i) for i in range(probs.shape[1])]
-            result = pd.DataFrame(probs, index=index, columns=list(names))
-            labels = [names[int(i)] for i in probs.argmax(axis=1)]
-            result.insert(0, "prediction", pd.Series(labels, index=index))
-            return result
+            return _prediction_frame(probs, text_model.label_names or self.label_names, index)
 
         raw = self.model(text_list)
         if isinstance(raw, np.ndarray):
@@ -1005,24 +1214,15 @@ class NlpExplainer:
             # no label information of its own — the columns are named by ``label_names``.
             if raw.ndim != 2:
                 raise ValueError(f"The model must return an (n_texts, n_classes) array, got shape {raw.shape}.")
-            names = list(self.label_names) if self.label_names else [str(i) for i in range(raw.shape[1])]
-            if len(names) != raw.shape[1]:
-                raise ValueError(f"label_names has {len(names)} entries but the model returned {raw.shape[1]} columns.")
-            result = pd.DataFrame(raw, index=index, columns=names)
-            result.insert(0, "prediction", pd.Series([names[i] for i in raw.argmax(axis=1)], index=index))
-            return result
+            return _prediction_frame(raw, self.label_names, index)
         if raw and isinstance(raw[0], list):
-            labels = [max(preds, key=lambda p: p["score"])["label"] for preds in raw]
-            col_labels = [d["label"] for d in raw[0]]
-            if self.label_names and len(self.label_names) == len(col_labels):
-                col_labels = self.label_names
-            probs = [[d["score"] for d in preds] for preds in raw]
-            result = pd.DataFrame(probs, index=index, columns=col_labels)
-        else:
-            labels = [p["label"] for p in raw]
-            result = pd.DataFrame(
-                {"probability": [p["score"] for p in raw]},
-                index=index,
-            )
+            emitted = [str(d["label"]) for d in raw[0]]
+            names = self.label_names or emitted
+            if set(names) != set(emitted):
+                raise ValueError(f"label_names {names!r} do not match the labels the model returned: {emitted!r}.")
+            # By label, not by position: a pipeline sorts the scores of each text.
+            return _prediction_frame(_probs_from_pipeline_output(raw, names), names, index)
+        labels = [p["label"] for p in raw]
+        result = pd.DataFrame({"probability": [p["score"] for p in raw]}, index=index)
         result.insert(0, "prediction", pd.Series(labels, index=index))
         return result

@@ -15,19 +15,24 @@ find.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 from plotly import graph_objs as go
 
-_COLORSCALE = "Blues"
+from shapash.plots.plot_confusion_matrix import _matrix_heatmaps
+from shapash.style.style_utils import DEFAULT_NLP_THEME
 
 
 def plot_noise_matrix(
     noise_matrix: np.ndarray,
     labels: list[str],
-    mask_diagonal: bool = True,
+    normalize: str | None = None,
     title: str = "Estimated label noise",
     width: int | None = None,
     height: int | None = None,
+    colorscale: Sequence[str] | str | None = None,
+    emphasize_off_diagonal: bool = True,
 ) -> go.Figure:
     """Heatmap of an estimated label-noise joint distribution.
 
@@ -39,54 +44,71 @@ def plot_noise_matrix(
         ``j`` — :attr:`~shapash.compute.diagnostics.label_noise.LabelNoiseReport.noise_matrix`.
     labels : list of str
         Class display names, ordered to match the rows/columns.
-    mask_diagonal : bool, optional
-        Blank the diagonal (default). The correctly-labelled mass is normally well over 90% of the
-        joint, so leaving it in flattens every off-diagonal cell to the same near-white shade and
-        hides the only part of the matrix anyone reads it for. The diagonal is not information the
-        caller loses — it is ``1 - noise_rate``.
+    normalize : {None, "given"}, optional
+        If ``"given"``, divide each row by its sum so a cell reads as the fraction of samples
+        *labelled* ``i`` that are probably ``j``, and the diagonal as each label's clean rate. If
+        ``None`` (default), show fractions of the whole corpus, where the diagonal mostly reflects
+        class size.
     title : str
         Figure title.
     width : int, optional
         Figure width in pixels. Defaults to a size scaled to the number of classes.
     height : int, optional
         Figure height in pixels. Defaults to a size scaled to the number of classes.
+    colorscale : sequence of str or str, optional
+        Plotly heatmap colorscale for the noise cells. Defaults to the active palette's
+        ``confusion_matrix_colorscale``, so this matrix reads like the confusion matrix next to it.
+    emphasize_off_diagonal : bool, optional
+        Colour the noise on its own scale (default). The correctly-labelled diagonal is normally
+        well over 90% of the joint, so on a shared scale every off-diagonal cell flattens to the
+        palest shade and hides the only part of the matrix anyone reads it for. With this on, the
+        diagonal is drawn in faint grey and the off-diagonal cells are scaled to the noisiest pair.
+        Set ``False`` for a single scale where the diagonal is coloured too.
 
     Returns
     -------
     plotly.graph_objs.Figure
     """
-    joint = np.asarray(noise_matrix, dtype=float).copy()
+    joint = np.asarray(noise_matrix, dtype=float)
     n = joint.shape[0]
-    if mask_diagonal:
-        # NaN rather than 0 so the cells render blank instead of as a "genuinely zero noise" colour.
-        np.fill_diagonal(joint, np.nan)
+    if colorscale is None:
+        colorscale = DEFAULT_NLP_THEME.confusion_scale
+    emphasize = emphasize_off_diagonal and n > 1
 
-    text = np.array([[("" if np.isnan(v) else f"{v:.1%}") for v in row] for row in joint])
+    if normalize == "given":
+        row_sums = joint.sum(axis=1, keepdims=True)
+        # Guard against a label no sample carries (row sum 0) producing NaNs.
+        joint = np.divide(joint, row_sums, out=np.zeros_like(joint), where=row_sums != 0)
+        unit, hover = "% of label", "%{z:.1%} of '%{y}' labels"
+    else:
+        unit, hover = "% of corpus", "%{z:.2%} of corpus"
 
+    text = np.array([[f"{v:.1%}" for v in row] for row in joint])
     fig = go.Figure(
-        go.Heatmap(
-            z=joint,
+        _matrix_heatmaps(
+            joint,
+            text,
+            colorscale,
+            dict(title=f"noise<br>({unit})" if emphasize else unit, tickformat=".1%"),
+            emphasize,
             x=labels,
             y=labels,
-            text=text,
-            texttemplate="%{text}",
-            colorscale=_COLORSCALE,
-            colorbar=dict(title="% of corpus", tickformat=".1%"),
-            hovertemplate=("labelled: %{y}<br>probably: %{x}<br>%{z:.2%} of corpus<extra></extra>"),
+            hovertemplate=f"labelled: %{{y}}<br>probably: %{{x}}<br>{hover}<extra></extra>",
         )
     )
 
     size = max(360, 90 * n + 120)
-    top_margin = 80 if title else 40
+    # Same layout as the confusion matrix next door: x-axis on top, title pinned above it.
+    top_margin = 115 if title else 40
     fig.update_layout(
-        title=dict(text=title, x=0.5),
-        xaxis_title="Estimated true class",
+        title=dict(text=title, x=0.5, y=0.98, yanchor="top"),
+        xaxis_title=dict(text="Estimated true class", standoff=25),
         yaxis_title="Given label",
         width=width or size,
         height=height or size,
         plot_bgcolor="white",
-        # First class at the top so the (masked) diagonal reads top-left to bottom-right, matching
-        # the confusion matrix next door.
+        showlegend=False,
+        # First class at the top so the diagonal reads top-left to bottom-right.
         yaxis=dict(autorange="reversed", automargin=True),
         xaxis=dict(automargin=True, side="top"),
         margin=dict(l=20, r=20, t=top_margin, b=20),

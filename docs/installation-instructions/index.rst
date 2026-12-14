@@ -33,6 +33,7 @@ For example:
 
     pip install "shapash[report]"
     pip install "shapash[report,lime]"
+    pip install "shapash[nlp,report]"  # text classifiers, with the HTML report
 
 Jupyter
 -------

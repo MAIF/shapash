@@ -69,14 +69,14 @@ def suffix_duplicates(lst: list[str]) -> list[str]:
 
 def get_host_name() -> str:
     """
-    Get the hostname of the current host.
+    Get the fully qualified hostname of the current host when available.
 
     Returns
     -------
     str
         Hostname.
     """
-    return socket.gethostname()
+    return socket.getfqdn()
 
 
 def inclusion(first_x: Iterable[Any], second_x: Iterable[Any]) -> bool:
@@ -278,6 +278,25 @@ def add_text(text_list: Iterable[str | None], sep: str) -> str:
     """
     clean_list = [x for x in text_list if x not in ["", None]]
     return sep.join(clean_list)
+
+
+def format_index_value(value: Any) -> str:
+    """
+    Format an index value for display, joining the levels of a MultiIndex entry.
+
+    Parameters
+    ----------
+    value : Any
+        An index value; a tuple for a MultiIndex entry.
+
+    Returns
+    -------
+    str
+        ``"FR | Paris | 0"`` for ``("FR", "Paris", 0)``, ``str(value)`` otherwise.
+    """
+    if isinstance(value, tuple):
+        return " | ".join(str(level) for level in value)
+    return str(value)
 
 
 def maximum_difference_sort_value(contributions: Sequence[Sequence[Any]]) -> int | float | np.number:

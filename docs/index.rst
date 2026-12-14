@@ -5,6 +5,13 @@ Welcome to the Shapash documentation!
    :width: 300px
    :align: center
    :alt: Shapash logo
+   :class: only-light
+
+.. image:: ./_static/shapash-resize-dark.png
+   :width: 300px
+   :align: center
+   :alt: Shapash logo
+   :class: only-dark
 
 **Shapash** is a Python library that makes machine learning models interpretable and understandable
 by everyone. Its plots and outputs use explicit labels for features and their values, so data scientists
@@ -95,7 +102,21 @@ explainability, as a basis for an audit document. See the `example report <repor
 explanations to production, through an API or in batch mode.
 
 **Text classifiers (preview).** ``NlpExplainer`` explains text classifiers at the word level, with its
-own web app, what-if analysis and label-noise detection.
+own web app, error analysis, what-if playground and label-noise detection.
+
+.. image:: ./_static/nlp_webapp_demo.gif
+   :width: 700px
+   :align: center
+   :alt: NLP web app
+
+**An audit report for text classifiers.** ``NlpExplanation.generate_report`` writes a standalone HTML report
+on the model, its performance, its most influential words, its errors and its robustness to small
+edits.
+
+.. image:: ./_static/nlp_report.gif
+   :width: 700px
+   :align: center
+   :alt: NLP report
 
 Compatibility
 -------------
@@ -106,6 +127,8 @@ Compatibility
   explainability method.
 - Preprocessing with category_encoders, a scikit-learn ``ColumnTransformer``, or a simple dictionary
   of feature names.
+- Text classifiers (preview): encoder-based single-label models from Hugging Face,
+  sentence-transformers or PyTorch, explained with SHAP, LIME or Captum.
 
 Shapash is released under the Apache 2.0 license.
 

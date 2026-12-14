@@ -123,6 +123,13 @@ class TestCallbacks(unittest.TestCase):
         result = select_data_from_prediction_picking(self.df, selected_data)
         pd.testing.assert_frame_equal(expected_result, result)
 
+    def test_select_data_from_prediction_picking_multiindex(self):
+        # A MultiIndex entry comes back from the browser as a JSON list.
+        df = pd.DataFrame({"a": [1, 2, 3]}, index=pd.MultiIndex.from_tuples([("x", 0), ("y", 1), ("z", 2)]))
+        selected_data = {"points": [{"customdata": ["x", 0]}, {"customdata": ["z", 2]}]}
+        result = select_data_from_prediction_picking(df, selected_data)
+        pd.testing.assert_frame_equal(df.iloc[[0, 2]], result)
+
     def test_select_data_from_str_filters(self):
         round_dataframe = self.df
         id_feature = [{"type": "var_dropdown", "index": 1}]
@@ -422,7 +429,7 @@ class TestCallbacks(unittest.TestCase):
         data = self.smart_app.components["table"]["dataset"].data
         features_dict = copy.deepcopy(self.xpl.explainer.features_dict)
         features_dict.update(self.xpl.explainer.additional_features_dict)
-        selected_row = get_id_card_features(data, 3, self.special_cols, features_dict)
+        selected_row = get_id_card_features(data[3], self.special_cols, features_dict)
         expected_result = pd.DataFrame(
             {
                 "feature_value": [3, 1, 1, 0, 4, 4.4, "d", False, pd.Timestamp("2023-01-04")],

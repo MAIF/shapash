@@ -208,7 +208,7 @@ def _plot_word_contribution(
             ),
             customdata=present_mask.reshape(-1, 1).tolist(),
             text=[texts_short[j] for j in present_mask],
-            hovertemplate="<b>SHAP: %{marker.color:.3f}</b><br>%{text}<extra></extra>",
+            hovertemplate="<b>Contribution: %{marker.color:.3f}</b><br>%{text}<extra></extra>",
             showlegend=False,
         )
     )

@@ -24,6 +24,8 @@ from shapash.report.validation import render_block_error, stats_to_table
 from shapash.utils.transform import apply_postprocessing, handle_categorical_missing, inverse_transform
 
 if TYPE_CHECKING:
+    from plotly import graph_objects as go
+
     from shapash.explainer import SmartExplainer
     from shapash.explainer.explainer import Explainer
 logger = logging.getLogger(__name__)
@@ -35,10 +37,30 @@ PALETTE = {
     "orange": {"bg": "#fff9e6", "border": "#f4c000", "title": "#cc8833", "text": "#444444"},
 }
 
-TARGET_DISTRIBUTION_COLORS = {"pred": "#2255aa", "true": "#f4c000"}
 BlockContent: TypeAlias = tuple[str, list[Any]]
 TargetValues: TypeAlias = np.ndarray[Any, Any] | list[Any]
 ReportBlockConfig: TypeAlias = dict[str, Any]
+
+
+# Room below a distribution plot for its tick labels, axis title and the title shown as a caption.
+CAPTION_MARGIN_BOTTOM = 130
+# Room above it for the legend title.
+CAPTION_MARGIN_TOP = 40
+
+
+def _title_below(fig: go.Figure) -> None:
+    """Show the title of a distribution plot as a caption below it, without clipping it or the legend."""
+    fig.update_layout(
+        title={
+            **fig.layout.title.to_plotly_json(),
+            "x": 0.5,
+            "xanchor": "center",
+            "y": 0.0,
+            "yanchor": "bottom",
+            "pad": {"b": 15},
+        },
+        margin={**fig.layout.margin.to_plotly_json(), "t": CAPTION_MARGIN_TOP, "b": CAPTION_MARGIN_BOTTOM},
+    )
 
 
 def block(method: Callable[..., Any]) -> Callable[..., pn.Column]:
@@ -98,45 +120,23 @@ def block(method: Callable[..., Any]) -> Callable[..., pn.Column]:
     return wrapped
 
 
-class ReportBlockMixin:
-    """Base mixin providing built-in and user-extensible smart report blocks."""
+class BaseReportBlocks:
+    """Report runtime shared by every modality: YAML dispatch and the generic blocks.
 
-    def __init__(
-        self,
-        explainer: SmartExplainer | None = None,
-        x_train: pd.DataFrame | None = None,
-        y_train: pd.Series | pd.DataFrame | list[Any] | None = None,
-        y_test: pd.Series | pd.DataFrame | list[Any] | None = None,
-        max_points: int = 200,
-    ) -> None:
-        self.smart_explainer = explainer
-        self.explainer = explainer.explainer if explainer else None
-        self.x_train_init = x_train
-        self.x_train_pre = self._preprocess_train_data(x_train)
-        self.x_init = getattr(self.explainer, "x_init", None)
-        self.df_train_test = self._create_train_test_df(test=self.x_init, train=self.x_train_pre)
-        self.y_train, self.target_name_train = self._get_values_and_name(y_train, "target")
-        self.y_test, self.target_name_test = self._get_values_and_name(y_test, "target")
-        self.target_name = self.target_name_train if self.target_name_train is not None else self.target_name_test
-        self.max_points = max_points
+    Subclasses add ``block_<type>`` methods and set ``y_test``/``y_pred`` when ground truth and
+    predictions are available, which ``block_performance_metrics`` reads.
+    """
+
+    def __init__(self) -> None:
+        self.y_test: TargetValues | None = None
+        self.y_pred: TargetValues | None = None
         self._inside_group = False
         self.class_navigation_items: dict[str, list[dict[str, str]]] = {}
-
-        if self.explainer is not None:
-            if self.explainer.y_pred is not None:
-                self.y_pred, _ = self._get_values_and_name(self.explainer.y_pred, "prediction")
-            else:
-                self.y_pred = self.explainer.model.predict(self.explainer.x_encoded)
-        else:
-            self.y_pred = None
 
     def render_block(self, block_cfg: ReportBlockConfig) -> pn.viewable.Viewable | None:
         """Dispatch one YAML block entry to the matching block_* method."""
         block_type = block_cfg.get("type", "")
         params = block_cfg.get("params", {})
-        if block_type == "class_explainability":
-            params = dict(params)
-            params["navigation_id"] = block_cfg.get("_section_id", "class-explainability")
 
         if block_type == "group":
             previous_inside_group = getattr(self, "_inside_group", False)
@@ -163,6 +163,10 @@ class ReportBlockMixin:
                 return self._render_custom(block_cfg)
             logger.warning("Unknown block type '%s' - skipped.", block_type)
             return None
+
+        # Blocks that add per-class navigation entries anchor them under their own section id.
+        if "navigation_id" in inspect.signature(method).parameters:
+            params = {**params, "navigation_id": block_cfg.get("_section_id", block_type.replace("_", "-"))}
 
         try:
             result = method(**params)
@@ -315,6 +319,82 @@ class ReportBlockMixin:
             sizing_mode="stretch_width",
         )
 
+    def block_performance_metrics(
+        self,
+        title: str = "Model performance",
+        color: str = "orange",
+        metrics: list[dict[str, Any]] | None = None,
+    ) -> pn.Column:
+        """Compute and render selected evaluation metrics as badges.
+
+        Parameters
+        ----------
+        title : str, default="Model performance"
+            Section title displayed above metric badges.
+        color : str, default="orange"
+            Badge color name used for rendered metric pills.
+        metrics : list[dict[str, Any]] or None, default=None
+            Metric specifications: ``path`` (import path of a ``metric(y_true, y_pred)`` function),
+            optional display ``name`` and optional keyword ``params`` such as
+            ``{"average": "macro"}``.
+
+        Returns
+        -------
+        pn.Column
+            Panel column containing computed metric badges.
+
+        Examples
+        --------
+        >>> runtime.block_performance_metrics(metrics=[{"path": "sklearn.metrics.accuracy_score"}])
+        """
+        if self.y_test is None or self.y_pred is None:
+            raise ValueError("performance_metrics block requires y_test and y_pred.")
+
+        metric_items = []
+        if metrics is None:
+            metrics = []
+        for metric_cfg in metrics:
+            metric_path = metric_cfg.get("path")
+            metric_name = metric_cfg.get("name", metric_path)
+            if not metric_path:
+                continue
+            module_path, fn_name = metric_path.rsplit(".", 1)
+            metric_fn = getattr(importlib.import_module(module_path), fn_name)
+            value = metric_fn(self.y_test, self.y_pred, **metric_cfg.get("params", {}))
+            metric_items.append({"label": metric_name, "value": f"{value:,.2f}", "color": color})
+
+        return self.block_badge_row(title=title, badges=metric_items)
+
+
+class ReportBlockMixin(BaseReportBlocks):
+    """Tabular report runtime: the generic blocks plus the SmartExplainer blocks."""
+
+    def __init__(
+        self,
+        explainer: SmartExplainer | None = None,
+        x_train: pd.DataFrame | None = None,
+        y_train: pd.Series | pd.DataFrame | list[Any] | None = None,
+        y_test: pd.Series | pd.DataFrame | list[Any] | None = None,
+        max_points: int = 200,
+    ) -> None:
+        super().__init__()
+        self.smart_explainer = explainer
+        self.explainer = explainer.explainer if explainer else None
+        self.x_train_init = x_train
+        self.x_train_pre = self._preprocess_train_data(x_train)
+        self.x_init = getattr(self.explainer, "x_init", None)
+        self.df_train_test = self._create_train_test_df(test=self.x_init, train=self.x_train_pre)
+        self.y_train, self.target_name_train = self._get_values_and_name(y_train, "target")
+        self.y_test, self.target_name_test = self._get_values_and_name(y_test, "target")
+        self.target_name = self.target_name_train if self.target_name_train is not None else self.target_name_test
+        self.max_points = max_points
+
+        if self.explainer is not None:
+            if self.explainer.y_pred is not None:
+                self.y_pred, _ = self._get_values_and_name(self.explainer.y_pred, "prediction")
+            else:
+                self.y_pred = self.explainer.model.predict(self.explainer.x_encoded)
+
     @block
     def block_global_analysis(self, title: str = "") -> BlockContent:
         """Render global summary statistics for prediction and training datasets.
@@ -446,50 +526,6 @@ class ReportBlockMixin:
 
         return title, content
 
-    def block_performance_metrics(
-        self,
-        title: str = "Model performance",
-        color: str = "orange",
-        metrics: list[dict[str, str]] | None = None,
-    ) -> pn.Column:
-        """Compute and render selected evaluation metrics as badges.
-
-        Parameters
-        ----------
-        title : str, default="Model performance"
-            Section title displayed above metric badges.
-        color : str, default="orange"
-            Badge color name used for rendered metric pills.
-        metrics : list[dict[str, str]] or None, default=None
-            Metric specifications with import path and optional display name.
-
-        Returns
-        -------
-        pn.Column
-            Panel column containing computed metric badges.
-
-        Examples
-        --------
-        >>> runtime.block_performance_metrics(metrics=[{"path": "sklearn.metrics.accuracy_score"}])
-        """
-        if self.y_test is None or self.y_pred is None:
-            raise ValueError("performance_metrics block requires y_test and y_pred.")
-
-        metric_items = []
-        if metrics is None:
-            metrics = []
-        for metric_cfg in metrics:
-            metric_path = metric_cfg.get("path")
-            metric_name = metric_cfg.get("name", metric_path)
-            if not metric_path:
-                continue
-            module_path, fn_name = metric_path.rsplit(".", 1)
-            metric_fn = getattr(importlib.import_module(module_path), fn_name)
-            value = metric_fn(self.y_test, self.y_pred)
-            metric_items.append({"label": metric_name, "value": f"{value:,.2f}", "color": color})
-
-        return self.block_badge_row(title=title, badges=metric_items)
-
     @block
     def block_feature_distribution(
         self,
@@ -533,7 +569,8 @@ class ReportBlockMixin:
             df_all=df_train_test,
             col=feature,
             hue=dataset_split,
-            colors_dict=self._feature_distribution_colors(),
+            colors_dict=self._plot_style(),
+            hue_colors=self._dataset_colors(),
             width=width,
             height=height,
         )
@@ -886,7 +923,8 @@ class ReportBlockMixin:
             df_all=df_target,
             col=target_name,
             hue="_dataset",
-            colors_dict=TARGET_DISTRIBUTION_COLORS,
+            colors_dict=self._plot_style(),
+            hue_colors=self._dataset_colors(),
             width=width,
             height=height,
         )
@@ -975,21 +1013,13 @@ class ReportBlockMixin:
             df_all=distribution_df,
             col=target_name,
             hue="data_train_test",
-            colors_dict=self._feature_distribution_colors(),
+            colors_dict=self._plot_style(),
+            hue_colors=self._dataset_colors(),
             width=width,
             height=height,
         )
         if fig is not None:
-            fig.update_layout(
-                title={
-                    **fig.layout.title.to_plotly_json(),
-                    "x": 0.5,
-                    "xanchor": "center",
-                    "y": 0.0,
-                    "yanchor": "bottom",
-                },
-                margin={**fig.layout.margin.to_plotly_json(), "t": 10, "b": 100},
-            )
+            _title_below(fig)
 
         dtype_label = str(series_dtype(y_test_series))
         content = [
@@ -1023,7 +1053,7 @@ class ReportBlockMixin:
             raise ValueError("confusion_matrix block requires y_test and predicted values from the explainer.")
         y_test = cast(TargetValues, self.y_test)
         y_pred = cast(TargetValues, self.y_pred)
-        fig = plot_confusion_matrix(y_true=y_test, y_pred=y_pred, colors_dict=smart_explainer.colors_dict)
+        fig = plot_confusion_matrix(y_true=y_test, y_pred=y_pred, colors_dict=smart_explainer.plot._style_dict)
         if title is None:
             return "Confusion matrix", [fig]
         return title, [fig]
@@ -1162,19 +1192,11 @@ class ReportBlockMixin:
                 df_all=df,
                 col=col,
                 hue=col_splitter,
-                colors_dict=self._feature_distribution_colors(),
+                colors_dict=self._plot_style(),
+                hue_colors=self._dataset_colors(),
             )
             if fig is not None:
-                fig.update_layout(
-                    title={
-                        **fig.layout.title.to_plotly_json(),
-                        "x": 0.5,
-                        "xanchor": "center",
-                        "y": 0.0,
-                        "yanchor": "bottom",
-                    },
-                    margin={**fig.layout.margin.to_plotly_json(), "t": 10, "b": 100},
-                )
+                _title_below(fig)
             col_stats = stats_to_table(
                 test_stats=test_stats[col],
                 train_stats=train_stats[col] if train_stats is not None else None,
@@ -1272,6 +1294,10 @@ class ReportBlockMixin:
             return feature
         return self.explainer.features_dict.get(feature, feature)
 
-    def _feature_distribution_colors(self) -> dict[str, Any]:
-        smart_explainer = self._require_smart_explainer("feature_distribution")
-        return smart_explainer.colors_dict["report_feature_distribution"]
+    def _plot_style(self) -> dict[str, Any]:
+        """Resolved plot style of the explainer, with its palette and custom colors."""
+        return self._require_smart_explainer("distribution").plot._style_dict
+
+    def _dataset_colors(self) -> dict[str, str]:
+        """Colors of the train, test, pred and true series in the distribution plots."""
+        return self._plot_style()["report_feature_distribution"]

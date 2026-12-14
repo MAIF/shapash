@@ -27,11 +27,13 @@ import numpy as np
 import pandas as pd
 
 from shapash.__version__ import __version__ as _shapash_version
+from shapash._optional import import_optional_module
 from shapash.backend.nlp_backend import is_punctuation
 from shapash.compute.hashing import hash_corpus
 
 if TYPE_CHECKING:
     from shapash.explainer.nlp_plotter import NlpPlotter
+    from shapash.report.nlp_blocks import NlpReportBlocks
 
 _PROB_PREFIX = "y_prob__"
 
@@ -571,6 +573,71 @@ class NlpExplanation:
 
         return NlpPlotter(self)
 
+    def generate_report(
+        self,
+        output_file: str | Path,
+        yaml_path: str | Path | None = None,
+        block_instance: NlpReportBlocks | None = None,
+        counterfactuals: pd.DataFrame | None = None,
+        neighbors: pd.DataFrame | None = None,
+    ) -> None:
+        """Write an HTML report on this explanation: model, dataset, word importance, performance, examples.
+
+        Needs no model, so it also works on an explanation reloaded with :meth:`load`. Blocks that
+        need ground truth show a note instead when ``y_true`` was not given to ``explain()``.
+
+        Nothing is drawn at random: the same explanation and audits give the same content. Upstream,
+        ``counterfactual_audit`` draws its texts with a fixed ``seed``, but ``NlpLimeBackend`` samples
+        perturbations, so its explanations only repeat with ``explainer_args={"random_state": 0}``.
+
+        Parameters
+        ----------
+        output_file : str or Path
+            Path of the HTML file to write.
+        yaml_path : str or Path, optional
+            Report configuration. Defaults to the packaged NLP template, which
+            ``shapash.report.export_report_yml(ReportTemplate.DEFAULT_NLP)`` copies for editing.
+        block_instance : NlpReportBlocks, optional
+            Block runtime to render with, e.g. a subclass adding ``block_<type>`` methods. Defaults
+            to an ``NlpReportBlocks`` built from this explanation and the two audits below.
+        counterfactuals : pandas.DataFrame, optional
+            Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.counterfactual_audit` on this
+            explanation, for the robustness block.
+        neighbors : pandas.DataFrame, optional
+            Result of :meth:`~shapash.explainer.nlp_explainer.NlpExplainer.neighbor_audit` on this
+            explanation, for the training examples nearest to the errors and to other shown samples.
+
+        Raises
+        ------
+        ValueError
+            If an audit was computed on other texts, or is given along with ``block_instance``, which
+            carries its own.
+        ImportError
+            If the ``report`` extra is not installed.
+
+        Examples
+        --------
+        >>> explanation.generate_report("report.html")
+        """
+        import_optional_module("panel", extra="Install it with: pip install shapash[report]")
+        # Imported here: the report stack (panel, plotly, dash) is optional and heavy.
+        from shapash.report.common import ReportTemplate  # noqa: PLC0415
+        from shapash.report.core import generate_report  # noqa: PLC0415
+        from shapash.report.nlp_blocks import NlpReportBlocks  # noqa: PLC0415
+
+        config_file = (
+            Path(yaml_path)
+            if yaml_path is not None
+            else Path(__file__).resolve().parent.parent / "report" / "assets" / str(ReportTemplate.DEFAULT_NLP)
+        )
+        if block_instance is None:
+            runtime = NlpReportBlocks(self, counterfactuals=counterfactuals, neighbors=neighbors)
+        elif counterfactuals is None and neighbors is None:
+            runtime = block_instance
+        else:
+            raise ValueError("Pass counterfactuals and neighbors to the block_instance constructor instead.")
+        generate_report(runtime=runtime, config_file=config_file, output_file=str(output_file))
+
     def resolve_lowercase(self, lowercase: bool | None = None) -> bool:
         """Decide whether word units should be case-folded, deferring to the model by default.
 
@@ -998,7 +1065,7 @@ class NlpExplanation:
         if self.y_true is None:
             raise ValueError(
                 "A confusion matrix needs ground truth, but this explanation has no y_true. "
-                "Pass y_true to explain() to enable it."
+                "Pass the labels to explain() as y to enable it."
             )
 
         idx_of = self.label_to_idx
