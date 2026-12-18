@@ -28,7 +28,7 @@ from shapash.plots.plot_word_importance import empty_word_figure, plot_word_impo
 from shapash.style.style_utils import DEFAULT_NLP_THEME, NlpTheme
 from shapash.webapp.nlp_components.base import CAP_GROUND_TRUTH, AppContext, WebappComponent
 
-_NORMALIZE_OPTIONS: list[dcc.RadioItems.Options] = [
+_NORMALIZE_OPTIONS = [
     {"label": " Counts", "value": "count"},
     {"label": " Recall", "value": "recall"},
 ]

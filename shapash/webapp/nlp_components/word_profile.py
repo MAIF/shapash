@@ -58,7 +58,7 @@ _INLINE = {"display": "flex", "alignItems": "center", "gap": "0.4rem"}
 # "Rank by: Total" mode). See aggregate_word_contributions for the derivation.
 _OFFERED_AGGS = ("mean", "mean_abs")
 _DEFAULT_AGG = "mean"
-_SORT_OPTIONS: list[dcc.RadioItems.Options] = [
+_SORT_OPTIONS = [
     {"label": " A→Z", "value": "alpha"},
     {"label": " Frequency", "value": "frequency"},
 ]
@@ -66,12 +66,12 @@ _DEFAULT_ORDER = "strongest"
 _DEFAULT_LIMIT = 10
 _TEXT_PREVIEW_CHARS = 140
 
-_ORDER_OPTIONS: list[dcc.Dropdown.Options] = [
+_ORDER_OPTIONS = [
     {"label": "Strongest (either way)", "value": "strongest"},
     {"label": "Most positive", "value": "most"},
     {"label": "Most negative", "value": "least"},
 ]
-_LIMIT_OPTIONS: list[dcc.Dropdown.Options] = [{"label": str(n), "value": n} for n in (5, 10, 20, 50)]
+_LIMIT_OPTIONS = [{"label": str(n), "value": n} for n in (5, 10, 20, 50)]
 
 
 def _truncate(text: str) -> str:
@@ -164,8 +164,8 @@ class WordProfileComponent(WebappComponent):
         default_word = str(top.index[0]) if len(top) else (word_options[0]["value"] if word_options else None)
 
         label_names = explanation.label_names or [str(i) for i in range(explanation.n_classes)]
-        class_options: list[dcc.Dropdown.Options] = [{"label": n, "value": i} for i, n in enumerate(label_names)]
-        agg_options: list[dcc.Dropdown.Options] = [
+        class_options = [{"label": n, "value": i} for i, n in enumerate(label_names)]
+        agg_options = [
             {"label": WORD_AGGREGATIONS[key][0], "value": key} for key in _OFFERED_AGGS
         ]
         # With one output column there is nothing to rank *by* — the ranking class is forced to 0 and

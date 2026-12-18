@@ -18,7 +18,6 @@ from dash import ALL, MATCH, dash_table, dcc, html
 from dash.dependencies import Input, Output, State
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
-from flask import Flask
 
 from shapash.manipulation.mask import compute_mask
 from shapash.utils.utils import truncate_str
@@ -103,11 +102,11 @@ class SmartApp:
             Custom story title appended to the WebApp title.
         """
         # APP
-        self.server = Flask(__name__)
         self.app = dash.Dash(
-            server=self.server,
+            __name__,
             external_stylesheets=[dbc.themes.BOOTSTRAP],
         )
+        self.server = self.app.server
         self.app.title = "Shapash Monitor"
         self.title_story = title_story if title_story is not None else ""
         if self.title_story:

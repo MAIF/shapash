@@ -46,8 +46,8 @@ class ScatterComponent(WebappComponent):
     def layout(self, ctx: AppContext) -> html.Div:
         """Build the color-by/word-select controls and the scatter graph itself."""
         explanation = ctx.explanation
-        word_options: list[dcc.Dropdown.Options] = [{"label": w, "value": w} for w in explanation.vocabulary()]
-        color_options: list[dcc.Dropdown.Options] = [{"label": "Prediction", "value": "prediction"}]
+        word_options = [{"label": w, "value": w} for w in explanation.vocabulary()]
+        color_options = [{"label": "Prediction", "value": "prediction"}]
         if explanation.y_true is not None:
             color_options.append({"label": "Ground Truth", "value": "ground_truth"})
         if self._offer_word_contribution:
