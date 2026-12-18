@@ -66,7 +66,7 @@ class SimilarExamplesComponent(WebappComponent):
         if layer:
             caption += f" (layer: {layer})"
         caption += ". Click Inspect to explain one here."
-        mode_options: list[dcc.RadioItems.Options] = [
+        mode_options = [
             {
                 "label": html.Span(
                     [

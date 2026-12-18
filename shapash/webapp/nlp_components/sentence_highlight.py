@@ -30,7 +30,7 @@ class SentenceHighlightComponent(WebappComponent):
         """Return the class picker + sentence-highlight placeholder div."""
         explanation = ctx.explanation
         label_names = explanation.label_names or [str(i) for i in range(explanation.n_classes)]
-        class_options: list[dcc.Dropdown.Options] = [{"label": name, "value": i} for i, name in enumerate(label_names)]
+        class_options = [{"label": name, "value": i} for i, name in enumerate(label_names)]
         return html.Div(
             [
                 # One inline phrase instead of a title + a same-info dropdown: the class name would

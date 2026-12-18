@@ -20,6 +20,7 @@ Data-only: ``requires`` is empty, so it mounts on a loaded snapshot with no live
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import dash
 import plotly.graph_objs as go
@@ -52,7 +53,7 @@ _ALL_CLASSES = "all"
 
 # Shared by the layout and the callback that greys the sign options out under "All classes", so the
 # two cannot drift apart.
-_SIGN_FILTER_OPTIONS: list[dcc.RadioItems.Options] = [
+_SIGN_FILTER_OPTIONS = [
     {"label": " All", "value": "all"},
     {"label": " Positive", "value": "positive"},
     {"label": " Negative", "value": "negative"},
@@ -77,15 +78,15 @@ class WordImportanceComponent(WebappComponent):
         """
         explanation = ctx.explanation
         label_names = explanation.label_names or [str(i) for i in range(explanation.n_classes)]
-        word_options: list[dcc.Dropdown.Options] = [{"label": w, "value": w} for w in explanation.vocabulary()]
+        word_options = [{"label": w, "value": w} for w in explanation.vocabulary()]
 
         # "All classes" first: it is the overview a reader without a class in mind wants, and it is
         # the only entry whose value is not an index (see _ALL_CLASSES).
-        global_class_options: list[dcc.Dropdown.Options] = [{"label": "All classes", "value": _ALL_CLASSES}]
+        global_class_options: list[dict[str, Any]] = [{"label": "All classes", "value": _ALL_CLASSES}]
         global_class_options += [{"label": name, "value": i} for i, name in enumerate(label_names)]
         # Ordering only: both statistics are signed and are ranked on |value|, so the sign filter
         # and the bars' red/blue colouring mean the same thing in either mode.
-        rank_by_options: list[dcc.Dropdown.Options] = [
+        rank_by_options = [
             {"label": "Mean |·|", "value": "mean"},
             {"label": "Total |·|", "value": "sum"},
         ]
