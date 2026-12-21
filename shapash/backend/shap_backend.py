@@ -1,10 +1,10 @@
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import shap
-from wrapt import partial
 
 from shapash import utils
 from shapash._optional import import_optional_module
