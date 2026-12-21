@@ -165,9 +165,7 @@ class WordProfileComponent(WebappComponent):
 
         label_names = explanation.label_names or [str(i) for i in range(explanation.n_classes)]
         class_options = [{"label": n, "value": i} for i, n in enumerate(label_names)]
-        agg_options = [
-            {"label": WORD_AGGREGATIONS[key][0], "value": key} for key in _OFFERED_AGGS
-        ]
+        agg_options = [{"label": WORD_AGGREGATIONS[key][0], "value": key} for key in _OFFERED_AGGS]
         # With one output column there is nothing to rank *by* — the ranking class is forced to 0 and
         # the control is hidden rather than shown as a single-entry dropdown.
         single_class = explanation.n_classes == 1
