@@ -259,3 +259,7 @@ def _check_predictor_manifest(manifest: dict[str, Any], predictor: Any) -> None:
             UserWarning,
             stacklevel=3,
         )
+
+
+def _is_tabicl_model(model: Any) -> bool:
+    return type(model).__module__.split(".")[0] == "tabicl"

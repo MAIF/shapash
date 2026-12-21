@@ -216,6 +216,7 @@ class _TabiclRegressor:
         return np.zeros(len(x))
 
 class _TabiclClassifier(_TabiclRegressor):
+    __module__ = "tabicl.testing"
     classes_ = [0, 1]
     def predict_proba(self, x):
         return np.zeros((len(x), 2))
@@ -254,7 +255,7 @@ class TestShapBackendTabicl(unittest.TestCase):
 
     def test_missing_tabicl_shap_reports_installation_command(self):
         with patch.dict("sys.modules", {"tabicl.shap": None}):
-            with pytest.raises(ImportError, match=r"pip install tabicl\[shap\]"):
+            with pytest.raises(ImportError, match=r"Install it with: pip install 'tabicl\[shap\]'"):
                 ShapBackend(_TabiclRegressor(), masker=self.x)
 
     def test_missing_tabicl_does_not_block_other_models(self):

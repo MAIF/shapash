@@ -1,11 +1,13 @@
 from collections.abc import Callable
-from importlib import import_module
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import shap
+from wrapt import partial
 
+from shapash import utils
+from shapash._optional import import_optional_module
 from shapash.backend.base_backend import BaseBackend
 
 
@@ -49,7 +51,6 @@ class ShapBackend(BaseBackend):
         self.masker = masker
         self.explainer_args = explainer_args if explainer_args else {}
         self.explainer_compute_args = explainer_compute_args if explainer_compute_args else {}
-        self._tabicl_explainer_factory = None
 
         shap_parameters = {"model": model, "masker": self.masker, **self.explainer_args}
 
@@ -62,22 +63,13 @@ class ShapBackend(BaseBackend):
             else:
                 self.explainer = shap.Explainer(**shap_parameters)
         else:
-            if any(
-                base.__module__.partition(".")[0] == "tabicl" for base in type(model).__mro__
-            ):  # return True for tabicl models
-                try:
-                    get_shap_explainer = import_module("tabicl.shap").get_shap_explainer
-                except ImportError as exc:
-                    raise ImportError(
-                        "TabICL SHAP requires its optional dependencies: pip install tabicl[shap]"
-                    ) from exc
-                print("INFO: Using TabICL explainer")
+            if utils.io._is_tabicl_model(model):
+                tabicl_shap = import_optional_module("tabicl.shap", extra="Install it with: pip install 'tabicl[shap]'")
                 predict_fn = "predict_proba" if hasattr(model, "predict_proba") else "predict"
-                self._tabicl_explainer_factory = get_shap_explainer
-                self._tabicl_predict_fn = predict_fn
-                self.explainer = (
-                    get_shap_explainer(estimator=model, X=masker, predict_fn=predict_fn) if masker is not None else None
+                self._make_explainer = partial(
+                    tabicl_shap.get_shap_explainer, estimator=model, X=masker, predict_fn=predict_fn
                 )
+                self.explainer = self._make_explainer(X=masker) if masker is not None else None
             elif shap.explainers.Linear.supports_model_with_masker(model, self.masker):
                 self.explainer = shap.Explainer(model=model, masker=self.masker)
             elif shap.explainers.Tree.supports_model_with_masker(model, None):
@@ -107,12 +99,8 @@ class ShapBackend(BaseBackend):
         explain_data : dict[str, Any]
             Mapping containing SHAP contributions and base values.
         """
-        if self._tabicl_explainer_factory is not None and self.explainer is None:
-            self.explainer = self._tabicl_explainer_factory(
-                estimator=self.model,
-                X=x,
-                predict_fn=self._tabicl_predict_fn,
-            )
+        if self.explainer is None:
+            self.explainer = self._make_explainer(X=x)
         print("INFO: Shap explainer type -", self.explainer)
         contributions = self.explainer(x, **self.explainer_compute_args)
         explain_data = dict(contributions=contributions.values, base_values=getattr(contributions, "base_values", None))
