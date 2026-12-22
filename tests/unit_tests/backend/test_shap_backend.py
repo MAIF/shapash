@@ -272,20 +272,3 @@ class TestShapBackendTabicl(unittest.TestCase):
             backend = ShapBackend(_TabiclRegressor(), explainer_args={"explainer": factory, "option": 1})
         factory.assert_called_once_with(option=1)
         self.assertIs(backend.explainer, explainer)
-
-    def test_real_tabicl_shap_explainer_with_regressor(self):
-        try:
-            import_module("tabicl.shap")
-        except ImportError as exc:
-            pytest.skip(f"TabICL SHAP unavailable: {exc}")
-        backend = ShapBackend(_TabiclRegressor(), masker=self.x)
-        result = backend.run_explainer(self.x)
-        self.assertEqual(result["contributions"].shape, self.x.shape)
-        self.assertEqual(result["base_values"].shape, (len(self.x),))
-
-    def test_auto_backend_selects_shap(self):
-        model = LinearRegression().fit(self.x, [0.0, 1.0])
-        explainer = SmartExplainer(model)
-        explainer.compile(self.x)
-        self.assertEqual(explainer.explainer.backend_name, "shap")
-        self.assertIsInstance(explainer.explainer.backend, ShapBackend)

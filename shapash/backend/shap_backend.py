@@ -6,9 +6,12 @@ import numpy as np
 import pandas as pd
 import shap
 
-from shapash import utils
 from shapash._optional import import_optional_module
 from shapash.backend.base_backend import BaseBackend
+
+
+def _is_tabicl_model(model: Any) -> bool:
+    return type(model).__module__.split(".")[0] == "tabicl"
 
 
 class ShapBackend(BaseBackend):
@@ -63,12 +66,10 @@ class ShapBackend(BaseBackend):
             else:
                 self.explainer = shap.Explainer(**shap_parameters)
         else:
-            if utils.io._is_tabicl_model(model):
+            if _is_tabicl_model(model):
                 tabicl_shap = import_optional_module("tabicl.shap", extra="Install it with: pip install 'tabicl[shap]'")
                 predict_fn = "predict_proba" if hasattr(model, "predict_proba") else "predict"
-                self._make_explainer = partial(
-                    tabicl_shap.get_shap_explainer, estimator=model, X=masker, predict_fn=predict_fn
-                )
+                self._make_explainer = partial(tabicl_shap.get_shap_explainer, estimator=model, predict_fn=predict_fn)
                 self.explainer = self._make_explainer(X=masker) if masker is not None else None
             elif shap.explainers.Linear.supports_model_with_masker(model, self.masker):
                 self.explainer = shap.Explainer(model=model, masker=self.masker)
