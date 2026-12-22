@@ -69,6 +69,7 @@ xgboost = ["xgboost>=2.1.0"]
 catboost = ["catboost>=1.2.8"]
 lightgbm = ["lightgbm>=4.4.0"]
 lime = ["lime>=0.2.0.0"]
+tabicl = ["tabicl>=2.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/MAIF/shapash"
