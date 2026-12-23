@@ -357,6 +357,32 @@ body .dash-dropdown-option:has(input[type="radio"]:checked) {
     font-weight: bold;
 }
 
+/* Center the button on its text: browsers give radios uneven vertical margins, and Dash 4 aligns
+   options on the baseline. */
+body .dash-options-list-option {
+    align-items: center;
+}
+
+body .dash-options-list-option-checkbox {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+/* Drawn here in the dark color: the yellow accent is faint on white, and browsers put a dark ring
+   around it. */
+body .dash-options-list-option-checkbox[type="radio"] {
+    appearance: none;
+    width: 1em;
+    height: 1em;
+    border: 1px solid #767676;
+    border-radius: 50%;
+    background-color: white;
+}
+
+body .dash-options-list-option-checkbox[type="radio"]:checked {
+    border: 0.3em solid var(--bkg-color);
+}
+
 body .dash-options-list-option.dash-radioitems-inline {
     margin-right: 0;
     padding: 0;
