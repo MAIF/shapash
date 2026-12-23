@@ -643,7 +643,7 @@ def create_filter_modalities_selection(value: str, filter_id: dict, round_datafr
     _first = _non_null.iloc[0] if len(_non_null) > 0 else None
 
     if type(_first) is np.bool_ or type(_first) is bool:
-        radio_options: list[dcc.RadioItems.Options] = [{"label": str(val), "value": val} for val in _non_null.unique()]
+        radio_options = [{"label": str(val), "value": val} for val in _non_null.unique()]
         new_element = html.Div(
             dcc.RadioItems(
                 radio_options,
@@ -657,7 +657,7 @@ def create_filter_modalities_selection(value: str, filter_id: dict, round_datafr
         # If feature has integer type with at most 20 values or string type (no limits on number of values),
         # then display Dropdown component
         # Notice that integer column with NaN values is considered as float, so it will not be displayed as Dropdown.
-        dropdown_options: list[dcc.Dropdown.Options] = [{"label": i, "value": i} for i in np.sort(_non_null.unique())]
+        dropdown_options = [{"label": i, "value": i} for i in np.sort(_non_null.unique())]
         new_element = html.Div(
             dcc.Dropdown(
                 id={"type": "dynamic-str", "index": filter_id["index"]},

@@ -60,13 +60,13 @@ _INLINE = {"display": "flex", "alignItems": "center", "gap": "0.4rem"}
 
 _DEFAULT_TOP_N = 50
 _DEFAULT_SCORE = "self_confidence"
-_SCORE_OPTIONS: list[dcc.Dropdown.Options] = [
+_SCORE_OPTIONS = [
     {"label": "Self-confidence", "value": _DEFAULT_SCORE},
     {"label": "Normalized margin", "value": "normalized_margin"},
 ]
 
 
-_NORMALIZE_OPTIONS: list[dcc.RadioItems.Options] = [
+_NORMALIZE_OPTIONS = [
     {"label": " % of corpus", "value": "corpus"},
     {"label": " % of label", "value": "given"},
 ]
