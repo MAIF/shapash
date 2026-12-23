@@ -180,6 +180,49 @@ class TestSmartExplainer(unittest.TestCase):
         assert xpl.explainer.features_dict["Age"] == "Age (Years Old)"
         assert xpl.explainer.features_dict["Education"] == "Education"
 
+    @staticmethod
+    def _compile_with_groups(**kwargs):
+        x = pd.DataFrame({"a": [1, 2, 3, 4], "b": [3, 1, 2, 5], "c": [1, 0, 1, 0]})
+        model = DecisionTreeRegressor(random_state=0).fit(x, [1, 2, 3, 4])
+        xpl = SmartExplainer(model, features_groups={"g": ["a", "b"]}, **kwargs)
+        xpl.compile(x=x)
+        return xpl
+
+    def test_features_groups_label_compile(self):
+        """The label given to a group is kept by compile and shown in plots."""
+        xpl = self._compile_with_groups(features_dict={"a": "A label", "g": "Group label", "unknown": "Unknown"})
+
+        assert xpl.explainer.features_dict == {"a": "A label", "b": "b", "c": "c", "g": "Group label"}
+        assert xpl.explainer.inv_features_dict["Group label"] == "g"
+        assert "<b>Group label" in xpl.plot.features_importance().data[0].y
+
+    def test_features_groups_label_add(self):
+        """Calling add keeps the group in features_dict, with or without a label for it."""
+        for new_dict, label in (({"g": "New label"}, "New label"), ({"a": "New a"}, "g")):
+            with self.subTest(new_dict=new_dict):
+                xpl = self._compile_with_groups(features_dict={"g": "Group label"})
+                xpl.add(features_dict=new_dict)
+
+                assert xpl.explainer.features_dict["g"] == label
+                assert xpl.explainer.inv_features_dict[label] == "g"
+                assert f"<b>{label}" in xpl.plot.features_importance().data[0].y
+
+    def test_add_does_not_modify_input_features_dict(self):
+        """Calling add works on a copy of the given features_dict."""
+        xpl = self._compile_with_groups()
+        features_dict = {"a": "A label", "unknown": "Unknown"}
+        xpl.add(features_dict=features_dict)
+        assert features_dict == {"a": "A label", "unknown": "Unknown"}
+
+    def test_postprocessing_on_group_raises(self):
+        """Postprocessing applies to dataset columns only, so a group key or label is rejected."""
+        for key in ("g", "Group label"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "not found in the dataset"):
+                self._compile_with_groups(
+                    features_dict={"g": "Group label"},
+                    postprocessing={key: {"type": "suffix", "rule": "!"}},
+                )
+
     def test_compile_features_groups_1(self):
         """Unit test _compile_features_groups happy path."""
         xpl = SmartExplainer(self.model)

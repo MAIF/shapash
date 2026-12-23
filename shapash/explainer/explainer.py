@@ -315,12 +315,14 @@ class Explainer:
         """Normalize postprocessing keys so they reference actual dataset feature names."""
         if postprocessing:
             new_dic = dict()
+            # Groups are in features_dict too, but postprocessing only applies to dataset columns.
+            dataset_features = set(self.columns_dict.values())
             for key in postprocessing.keys():
-                if key in self.features_dict:
+                if key in dataset_features:
                     new_dic[key] = postprocessing[key]
                 elif isinstance(key, int) and key in self.columns_dict.keys():
                     new_dic[self.columns_dict[key]] = postprocessing[key]
-                elif key in self.inv_features_dict:
+                elif self.inv_features_dict.get(key) in dataset_features:
                     new_dic[self.inv_features_dict[key]] = postprocessing[key]
                 else:
                     raise ValueError(f"Feature name '{key}' not found in the dataset.")
@@ -339,14 +341,11 @@ class Explainer:
             check_label_dict(self.label_dict, self._case, self._classes)
 
     def check_features_dict(self) -> None:
-        """Align business feature names with the current compiled dataset columns."""
-        dataset_features = set(self.columns_dict.values())
-        current_features = set(self.features_dict.keys())
-
-        for feature in current_features - dataset_features:
-            self.features_dict.pop(feature, None)
-
-        for feature in dataset_features - current_features:
+        """Align business feature names with the compiled dataset columns and the feature groups."""
+        names = set(self.columns_dict.values()) | set(self.features_groups or {})
+        for feature in set(self.features_dict) - names:
+            self.features_dict.pop(feature)
+        for feature in names - set(self.features_dict):
             self.features_dict[feature] = feature
 
     def _update_features_dict_with_groups(self, features_groups: dict[str, list[str]]) -> None:
@@ -473,7 +472,7 @@ class Explainer:
         if features_dict is not None:
             if isinstance(features_dict, dict) is False:
                 raise ValueError("features_dict must be a dict")
-            self.features_dict = features_dict
+            self.features_dict = copy.deepcopy(features_dict)
             self.check_features_dict()
             self.inv_features_dict = {v: k for k, v in self.features_dict.items()}
         if title_story is not None:
