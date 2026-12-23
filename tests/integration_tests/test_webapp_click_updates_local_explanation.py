@@ -204,7 +204,7 @@ class TestWebappClickUpdatesLocalExplanation(unittest.TestCase):
             {"id": "masked_contrib_id", "property": "value", "value": []},
             {"id": "select_label", "property": "value", "value": None},
             {"id": "validation", "property": "n_clicks", "value": n_clicks},
-            {"id": "bool_groups", "property": "on", "value": False},
+            {"id": "bool_groups", "property": "value", "value": False},
             {"id": "ember_detail_feature", "property": "n_clicks", "value": None},
         ]
         state = [{"id": "index_id", "property": "value", "value": index_value}]

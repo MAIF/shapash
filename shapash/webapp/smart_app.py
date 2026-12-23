@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 import dash
 import dash_bootstrap_components as dbc
-import dash_daq as daq
 import pandas as pd
 import plotly.graph_objs as go
 from dash import ALL, MATCH, dash_table, dcc, html
@@ -367,21 +366,15 @@ class SmartApp:
                 dbc.Col(
                     [
                         html.Div(
-                            daq.BooleanSwitch(
+                            dbc.Switch(
                                 id="bool_groups",
-                                on=self.settings.get("toggle_group", True),
-                                style={"display": "none"} if self.explainer.features_groups is None else {},
-                                color=self.color[0],
-                                label={
-                                    "label": "Groups",
-                                    "style": {
-                                        "fontSize": 18,
-                                        "color": self.color[0],
-                                        "fontWeight": "bold",
-                                        "margin-left": "5px",
-                                    },
-                                },
-                                labelPosition="right",
+                                value=self.settings.get("toggle_group", True),
+                                label="Groups",
+                                label_style={"color": self.color[0], "fontWeight": "bold"},
+                                class_name="themed-switch mb-0",
+                                style={"display": "none"}
+                                if self.explainer.features_groups is None
+                                else {"fontSize": 18, "--switch-color": self.color[0]},
                             ),
                             style={"margin-right": "35px"},
                         )
@@ -2238,7 +2231,7 @@ class SmartApp:
                 Input("reset_dropdown_button", "n_clicks"),
                 Input({"type": "del_dropdown_button", "index": ALL}, "n_clicks"),
                 Input("card_global_feature_importance", "n_clicks"),
-                Input("bool_groups", "on"),
+                Input("bool_groups", "value"),
                 Input("ember_global_feature_importance", "n_clicks"),
                 Input("page_left", "n_clicks"),
                 Input("page_right", "n_clicks"),
@@ -2610,7 +2603,7 @@ class SmartApp:
                 Input("masked_contrib_id", "value"),
                 Input("select_label", "value"),
                 Input("validation", "n_clicks"),
-                Input("bool_groups", "on"),
+                Input("bool_groups", "value"),
                 Input("ember_detail_feature", "n_clicks"),
             ],
             [State("index_id", "value")],
@@ -3441,7 +3434,7 @@ class SmartApp:
             return f"Clusters: {n_clusters}"
 
         @app.callback(
-            Output("bool_groups", "on"),
+            Output("bool_groups", "value"),
             Input("url", "pathname"),
             prevent_initial_call=False,
         )

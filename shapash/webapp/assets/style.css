@@ -214,11 +214,10 @@ h4 {
     margin-bottom: 0;
 }
 
-/* NLP app: "Model Errors" switch fill, themed via the --errors-switch-color custom property
-   set inline on the switch (see nlp_app.py._build_selection_bar). */
-#errors-only-switch:checked {
-    background-color: var(--errors-switch-color, #f4c000);
-    border-color: var(--errors-switch-color, #f4c000);
+/* Fill of a dbc.Switch when on, themed via the --switch-color custom property set inline on it. */
+.themed-switch .form-check-input:checked {
+    background-color: var(--switch-color, #f4c000);
+    border-color: var(--switch-color, #f4c000);
 }
 
 .Select-placeholder, .Select__placeholder {
