@@ -92,6 +92,8 @@ class Explainer:
         self.columns_dict_groups: dict[int, str] = {}
         self.features_desc: dict[str, int] = {}
         self.additional_features_dict: dict[str, str] = {}
+        # features_dict labels matching no dataset column or group: they may name additional_data columns.
+        self._unmatched_labels: dict[str, str] = {}
         self.additional_data: pd.DataFrame | None = None
         self.columns_order: list[str] | None = None
         self.postprocessing_modifications: bool = False
@@ -269,13 +271,10 @@ class Explainer:
     def _compile_additional_data(self, additional_data: pd.DataFrame | None) -> pd.DataFrame | None:
         if additional_data is not None:
             check_additional_data(self.x_init, additional_data)
+            labels = getattr(self, "_unmatched_labels", {})
             for feature in additional_data.columns:
-                if feature in self.features_dict.keys() and feature not in self.columns_dict.values():
-                    self.additional_features_dict[f"_{feature}"] = f"_{self.features_dict[feature]}"
-                    del self.features_dict[feature]
+                self.additional_features_dict.setdefault(f"_{feature}", f"_{labels.get(feature, feature)}")
             additional_data = additional_data.add_prefix("_")
-            for feature in set(list(additional_data.columns)) - set(self.additional_features_dict):
-                self.additional_features_dict[feature] = feature
         return additional_data
 
     def _compile_columns_order(self, columns_order: list[str] | None) -> list[str] | None:
@@ -343,8 +342,12 @@ class Explainer:
     def check_features_dict(self) -> None:
         """Align business feature names with the compiled dataset columns and the feature groups."""
         names = set(self.columns_dict.values()) | set(self.features_groups or {})
-        for feature in set(self.features_dict) - names:
-            self.features_dict.pop(feature)
+        unmatched = {feature: self.features_dict.pop(feature) for feature in set(self.features_dict) - names}
+        # getattr: explainers pickled by older versions lack this attribute.
+        self._unmatched_labels = {**getattr(self, "_unmatched_labels", {}), **unmatched}
+        for feature, label in unmatched.items():
+            if f"_{feature}" in self.additional_features_dict:
+                self.additional_features_dict[f"_{feature}"] = f"_{label}"
         for feature in names - set(self.features_dict):
             self.features_dict[feature] = feature
 

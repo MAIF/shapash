@@ -181,12 +181,60 @@ class TestSmartExplainer(unittest.TestCase):
         assert xpl.explainer.features_dict["Education"] == "Education"
 
     @staticmethod
-    def _compile_with_groups(**kwargs):
+    def _compile_with_groups(compile_kwargs=None, **kwargs):
         x = pd.DataFrame({"a": [1, 2, 3, 4], "b": [3, 1, 2, 5], "c": [1, 0, 1, 0]})
         model = DecisionTreeRegressor(random_state=0).fit(x, [1, 2, 3, 4])
         xpl = SmartExplainer(model, features_groups={"g": ["a", "b"]}, **kwargs)
-        xpl.compile(x=x)
+        xpl.compile(x=x, **(compile_kwargs or {}))
         return xpl
+
+    def test_features_dict_labels_additional_data(self):
+        """Labels of additional_data columns given in features_dict are used by compile and add."""
+        extra = pd.DataFrame({"extra": range(4), "other": range(4)})
+        features_dict = {"extra": "Extra label"}
+        expected = {"_extra": "_Extra label", "_other": "_other"}
+
+        xpl = self._compile_with_groups({"additional_data": extra}, features_dict=features_dict)
+        assert xpl.explainer.additional_features_dict == expected
+        assert "extra" not in xpl.explainer.features_dict
+
+        xpl.compile(x=xpl.explainer.x_init, additional_data=extra)
+        assert xpl.explainer.additional_features_dict == expected
+
+        xpl.add(features_dict={"extra": "New label"})
+        assert xpl.explainer.additional_features_dict["_extra"] == "_New label"
+
+        xpl = self._compile_with_groups(features_dict=features_dict)
+        xpl.add(additional_data=extra)
+        assert xpl.explainer.additional_features_dict == expected
+
+    def test_additional_features_dict_overrides_features_dict(self):
+        """An explicit additional_features_dict label wins over the features_dict one."""
+        xpl = self._compile_with_groups(
+            {
+                "additional_data": pd.DataFrame({"extra": range(4)}),
+                "additional_features_dict": {"extra": "Explicit"},
+            },
+            features_dict={"extra": "Extra label"},
+        )
+        assert xpl.explainer.additional_features_dict == {"_extra": "_Explicit"}
+
+    def test_additional_data_named_like_group(self):
+        """An additional_data column named like a group does not remove the group label."""
+        xpl = self._compile_with_groups(
+            {"additional_data": pd.DataFrame({"g": range(4)})}, features_dict={"g": "Group label"}
+        )
+        assert xpl.explainer.features_dict["g"] == "Group label"
+        assert xpl.explainer.additional_features_dict == {"_g": "_g"}
+
+    def test_add_labels_on_older_pickle(self):
+        """Explainers pickled before _unmatched_labels existed still accept new labels and data."""
+        xpl = self._compile_with_groups()
+        del xpl.explainer._unmatched_labels
+        xpl.add(additional_data=pd.DataFrame({"extra": range(4)}))
+        assert xpl.explainer.additional_features_dict == {"_extra": "_extra"}
+        xpl.add(features_dict={"extra": "Extra label"})
+        assert xpl.explainer.additional_features_dict == {"_extra": "_Extra label"}
 
     def test_features_groups_label_compile(self):
         """The label given to a group is kept by compile and shown in plots."""
