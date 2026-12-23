@@ -53,6 +53,7 @@ h4 {
     padding: 0 5px 20px !important;
 }
 
+/* Dash 3 only (rc-slider): drop when the lower bound reaches dash 4. */
 .rc-slider-track {
     background-color: var(--main-color);
 }
@@ -84,6 +85,8 @@ h4 {
 }
 
 /*   SELECT CONTROL  */
+/* Dash 3 only (react-select), like the other .Select* rules below: drop when the lower bound
+   reaches dash 4. */
 .Select--multi .Select-value {
     color: var(--bkg-color) !important;
     background-color: var(--main-color) !important;
@@ -221,6 +224,7 @@ h4 {
     border-color: var(--errors-switch-color, #f4c000);
 }
 
+/* Dash 3 only (react-select). */
 .Select-placeholder, .Select__placeholder {
     line-height: 1.4vw !important;
     font-size: calc(0.3rem + 0.5vw) !important;
@@ -284,8 +288,9 @@ button#id_card, .btn-warning {
    min-height (and the fixed-px padding it's built from) must be overridden too — Bootstrap derives
    it from `.form-control-sm`'s own em/rem box model, which stays bigger than 1.4vw's own height
    below ~2650px viewport width and silently clamps it, so the box height ends up following that
-   different, non-proportional formula instead of actually tracking 1.4vw like its neighbor. */
-#min-occurrences, #topk-input {
+   different, non-proportional formula instead of actually tracking 1.4vw like its neighbor.
+   Dash 3 only: Dash 4 puts the .dash-input class on a wrapper instead, sized in the DASH 4 block. */
+#min-occurrences.dash-input, #topk-input.dash-input {
     /* +2px: the dropdown control's height is content-box (its 1px+1px border sits outside the
        1.4vw), while this is border-box (border included inside it) — without the offset the two
        land 2px apart at every width, a small but constant mismatch worth closing exactly. */
@@ -295,4 +300,77 @@ button#id_card, .btn-warning {
     font-size: calc(0.3rem + 0.5vw) !important;
     padding-top: 0 !important;
     padding-bottom: 0 !important;
+}
+
+/* DASH 4 */
+/* Same look as the Dash 3 rules above, for the components Dash 4 rewrote. Dash 4 injects its own CSS
+   after this file, so an equally specific rule here loses: hence the variables set on body rather
+   than :root, and the "body" prefixes. Dash 3 also puts .dash-dropdown on its dropdowns, but on a
+   div: only button.dash-dropdown is Dash 4. */
+body {
+    --Dash-Fill-Interactive-Strong: var(--main-color);
+    --Dash-Stroke-Strong: #ccc;
+}
+
+body button.dash-dropdown,
+body .dash-input-container,
+body .dash-datepicker-input-wrapper {
+    height: calc(1.4vw + 2px);
+    min-height: 0;
+    font-size: calc(0.3rem + 0.5vw);
+}
+
+body .dash-dropdown-trigger {
+    min-height: 0;
+    padding: 0 8px;
+    gap: 4px;
+}
+
+/* Dash 4 leaves less room for the text: at the 95px set inline, "Mean |·|" is cut off. */
+.dash-dropdown-wrapper:has(> #rank-by) {
+    width: 110px !important;
+}
+
+body .dash-dropdown-value-count {
+    padding: 0 4px;
+    line-height: 1.2;
+}
+
+body .dash-input-container {
+    padding: 0;
+}
+
+body .dash-datepicker-input {
+    height: 100%;
+}
+
+/* The accent color is unreadable as text, and as a background for white text. */
+body .dash-options-list-option:not(:has(input[disabled])):hover,
+body .dash-options-list-option:not(:has(input[disabled])):focus-within,
+body .dash-dropdown-action-button:hover,
+body .dash-datepicker-calendar td.dash-datepicker-calendar-date-highlighted:not(.dash-datepicker-calendar-date-outside),
+body .dash-datepicker-calendar td.dash-datepicker-calendar-date-selected:not(.dash-datepicker-calendar-date-outside) {
+    color: var(--bkg-color);
+}
+
+body .dash-dropdown-option:has(input[type="radio"]:checked) {
+    font-weight: bold;
+}
+
+body .dash-options-list-option.dash-radioitems-inline {
+    margin-right: 0;
+    padding: 0;
+}
+
+#max_contrib_id.dash-slider-container, #threshold_id.dash-slider-container {
+    padding: 0 !important;
+}
+
+body .dash-slider-thumb {
+    background-color: white;
+    border-color: var(--bkg-color);
+}
+
+body .dash-slider-mark {
+    font-size: calc(0.25rem + 0.45vw);
 }

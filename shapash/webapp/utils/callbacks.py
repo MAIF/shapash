@@ -663,6 +663,7 @@ def create_filter_modalities_selection(value: str, filter_id: dict, round_datafr
                 id={"type": "dynamic-str", "index": filter_id["index"]},
                 options=dropdown_options,
                 multi=True,
+                placeholder="Select...",
             ),
             style={"width": "65%", "margin-left": "20px"},
         )
