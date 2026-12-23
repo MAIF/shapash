@@ -1151,6 +1151,15 @@ wheels = [
 ]
 
 [[package]]
+name = "einops"
+version = "0.8.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/77/850bef8d72ffb9219f0b1aac23fbc1bf7d038ee6ea666f331fa273031aa2/einops-0.8.2.tar.gz", hash = "sha256:609da665570e5e265e27283aab09e7f279ade90c4f01bcfca111f3d3e13f2827", size = 56261, upload-time = "2026-01-26T04:13:17.638Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl", hash = "sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193", size = 65638, upload-time = "2026-01-26T04:13:18.546Z" },
+]
+
+[[package]]
 name = "executing"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -4557,6 +4566,9 @@ nlp = [
 report = [
     { name = "panel" },
 ]
+tabicl = [
+    { name = "tabicl" },
+]
 xgboost = [
     { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xgboost", version = "3.4.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -4634,11 +4646,12 @@ requires-dist = [
     { name = "sentencepiece", marker = "extra == 'nlp'", specifier = ">=0.2.2" },
     { name = "shap", specifier = ">=0.50.0" },
     { name = "shapely", specifier = ">=2.0.4" },
+    { name = "tabicl", marker = "extra == 'tabicl'", specifier = ">=2.2.0" },
     { name = "torch", marker = "extra == 'nlp'", specifier = ">=2.12.1" },
     { name = "transformers", marker = "extra == 'nlp'", specifier = ">=5.12.1" },
     { name = "xgboost", marker = "extra == 'xgboost'", specifier = ">=2.1.0" },
 ]
-provides-extras = ["report", "nlp", "xgboost", "catboost", "lightgbm", "lime"]
+provides-extras = ["report", "nlp", "xgboost", "catboost", "lightgbm", "lime", "tabicl"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -5064,6 +5077,27 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
+]
+
+[[package]]
+name = "tabicl"
+version = "2.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "einops" },
+    { name = "huggingface-hub" },
+    { name = "numpy" },
+    { name = "psutil" },
+    { name = "scikit-learn" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "tokenizers" },
+    { name = "torch" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/94/88/1fec0c333e63b0ac69760ea459a32a9a3ed63cddd628c5f15847a531ed33/tabicl-2.2.1.tar.gz", hash = "sha256:cf21cdd180d9169e970ca8ea7956dc338824f0ec8c65676ce2194b391c85d1e1", size = 272374, upload-time = "2026-12-04T09:14:47.885Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/34/c0bd4319748b0848c649083acef14cc6c724fe269d9c3de27a60ce7b1a46/tabicl-2.2.1-py3-none-any.whl", hash = "sha256:e90d979c5e4e93848d48ebe42fcdf77181617a57c56c1ac18b92bd81aa734f0f", size = 312552, upload-time = "2026-12-04T09:14:45.96Z" },
 ]
 
 [[package]]

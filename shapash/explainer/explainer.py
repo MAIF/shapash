@@ -1,7 +1,7 @@
 """Compute-focused Explainer class used by SmartExplainer."""
 
 import copy
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -38,7 +38,7 @@ class Explainer:
     def __init__(
         self,
         model: Any,
-        backend: str | BaseBackend = "shap",
+        backend: BaseBackend | Literal["shap", "lime"] = "shap",
         preprocessing: Any | None = None,
         postprocessing: dict[str, dict[str, Any]] | None = None,
         features_groups: dict[str, list[str]] | None = None,

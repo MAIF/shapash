@@ -1,5 +1,8 @@
 import unittest
+from importlib import import_module
 from unittest.mock import patch
+from unittest.mock import Mock
+from types import SimpleNamespace
 
 import catboost as cb
 import lightgbm as lgb
@@ -12,6 +15,7 @@ import xgboost as xgb
 from sklearn.linear_model import LinearRegression
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 
+from shapash import SmartExplainer
 from shapash.backend.shap_backend import ShapBackend, get_shap_interaction_values
 
 
@@ -204,3 +208,67 @@ class TestGetShapInteractionValues(unittest.TestCase):
 
         with pytest.raises(ValueError, match="not a TreeExplainer"):
             get_shap_interaction_values(x_df, FakeExplainer())
+
+
+class _TabiclRegressor:
+    __module__ = "tabicl.testing"
+    def predict(self, x):
+        return np.zeros(len(x))
+
+class _TabiclClassifier(_TabiclRegressor):
+    __module__ = "tabicl.testing"
+    classes_ = [0, 1]
+    def predict_proba(self, x):
+        return np.zeros((len(x), 2))
+
+class TestShapBackendTabicl(unittest.TestCase):
+    def setUp(self):
+        self.x = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
+
+    def test_selects_tabicl_explainer_and_returns_contributions(self):
+        for model, predict_fn in [(_TabiclRegressor(), "predict"), (_TabiclClassifier(), "predict_proba")]:
+            with self.subTest(predict_fn=predict_fn):
+                values = np.array([[0.1, 0.2], [0.3, 0.4]])
+                base_values = np.array([0.5, 0.6])
+                explainer = Mock(return_value=SimpleNamespace(values=values, base_values=base_values))
+                factory = Mock(return_value=explainer)
+                with patch.dict("sys.modules", {"tabicl.shap": SimpleNamespace(get_shap_explainer=factory)}):
+                    backend = ShapBackend(model, masker=self.x, explainer_compute_args={"max_evals": 10})
+                    result = backend.run_explainer(self.x)
+                factory.assert_called_once_with(estimator=model, X=self.x, predict_fn=predict_fn)
+                explainer.assert_called_once_with(self.x, max_evals=10)
+                self.assertIs(result["contributions"], values)
+                self.assertIs(result["base_values"], base_values)
+
+    def test_without_masker_uses_data_to_initialize_explainer(self):
+        model = _TabiclRegressor()
+        values = np.zeros((2, 2))
+        explainer = Mock(return_value=SimpleNamespace(values=values))
+        factory = Mock(return_value=explainer)
+        with patch.dict("sys.modules", {"tabicl.shap": SimpleNamespace(get_shap_explainer=factory)}):
+            backend = ShapBackend(model)
+            factory.assert_not_called()
+            result = backend.run_explainer(self.x)
+        factory.assert_called_once_with(estimator=model, X=self.x, predict_fn="predict")
+        self.assertIs(result["contributions"], values)
+        self.assertIsNone(result["base_values"])
+
+    def test_missing_tabicl_shap_reports_installation_command(self):
+        with patch.dict("sys.modules", {"tabicl.shap": None}):
+            with pytest.raises(ImportError, match=r"Install it with: pip install 'tabicl\[shap\]'"):
+                ShapBackend(_TabiclRegressor(), masker=self.x)
+
+    def test_missing_tabicl_does_not_block_other_models(self):
+        model = LinearRegression().fit(self.x, [0.0, 1.0])
+        with patch.dict("sys.modules", {"tabicl.shap": None}):
+            backend = ShapBackend(model, masker=self.x)
+            result = backend.run_explainer(self.x)
+        self.assertEqual(result["contributions"].shape, self.x.shape)
+
+    def test_explicit_explainer_does_not_require_tabicl_shap(self):
+        explainer = Mock()
+        factory = Mock(return_value=explainer)
+        with patch.dict("sys.modules", {"tabicl.shap": None}):
+            backend = ShapBackend(_TabiclRegressor(), explainer_args={"explainer": factory, "option": 1})
+        factory.assert_called_once_with(option=1)
+        self.assertIs(backend.explainer, explainer)
