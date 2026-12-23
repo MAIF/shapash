@@ -468,11 +468,11 @@ class NlpWebApp:
                 id="errors-only-switch",
                 label="Model Errors",
                 value=False,
-                className="small mb-0 ms-auto",
-                # The "on" fill (--errors-switch-color, read by style.css) takes the theme's accent
+                className="themed-switch small mb-0 ms-auto",
+                # The "on" fill (--switch-color, read by style.css) takes the theme's accent
                 # color — the same color smart_app.py's own switches use. The label keeps its
                 # default text color; only the switch itself is themed.
-                style={"--errors-switch-color": self._theme.header_accent} if self._has_gt else _HIDDEN,
+                style={"--switch-color": self._theme.header_accent} if self._has_gt else _HIDDEN,
             )
         )
         return html.Div(

@@ -1060,18 +1060,6 @@ wheels = [
 ]
 
 [[package]]
-name = "dash-daq"
-version = "0.6.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "dash" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/21/3d/36bc0bece8d8a9bafc26997d915b3f4c5d44f9289cc6ce07987837c015ca/dash_daq-0.6.0.tar.gz", hash = "sha256:ae2568aca470b186d6805ff2317a932a6c1a5ed879fe33e525e43810fc354dce", size = 650917, upload-time = "2025-03-11T13:38:16.661Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/0f/8dd4776d5ca5b7f76d998a326d5caec722d896a3e1982cbef44fbb74e4f5/dash_daq-0.6.0-py3-none-any.whl", hash = "sha256:d155b5586f164d5d4379d5999275759c525b764a1eb5313a34abce13c50aa856", size = 675957, upload-time = "2025-03-11T13:38:13.942Z" },
-]
-
-[[package]]
 name = "datasets"
 version = "5.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -4515,7 +4503,6 @@ dependencies = [
     { name = "dash" },
     { name = "dash-ag-grid" },
     { name = "dash-bootstrap-components" },
-    { name = "dash-daq" },
     { name = "flask" },
     { name = "matplotlib" },
     { name = "nbformat" },
@@ -4612,7 +4599,6 @@ requires-dist = [
     { name = "dash", specifier = ">=3.0.0,<5.0.0" },
     { name = "dash-ag-grid", specifier = ">=35.2.0" },
     { name = "dash-bootstrap-components", specifier = ">=2.0.0" },
-    { name = "dash-daq", specifier = ">=0.6.0" },
     { name = "datasets", marker = "extra == 'nlp'", specifier = ">=5.0.0" },
     { name = "flask", specifier = ">=2.3.0" },
     { name = "lightgbm", marker = "extra == 'lightgbm'", specifier = ">=4.4.0" },

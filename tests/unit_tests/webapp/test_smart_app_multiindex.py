@@ -248,7 +248,7 @@ class TestSmartAppMultiIndex(unittest.TestCase):
             {"id": "reset_dropdown_button", "property": "n_clicks", "value": None},
             {"id": {"type": "del_dropdown_button", "index": ["ALL"]}, "property": "n_clicks", "value": []},
             {"id": "card_global_feature_importance", "property": "n_clicks", "value": None},
-            {"id": "bool_groups", "property": "on", "value": False},
+            {"id": "bool_groups", "property": "value", "value": False},
             {"id": "ember_global_feature_importance", "property": "n_clicks", "value": None},
             {"id": "page_left", "property": "n_clicks", "value": None},
             {"id": "page_right", "property": "n_clicks", "value": None},

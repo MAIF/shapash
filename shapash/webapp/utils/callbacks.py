@@ -731,7 +731,7 @@ def handle_page_navigation(
     elif triggered_input == "page_right.n_clicks":
         page += 1
         selected_feature = None
-    elif triggered_input == "bool_groups.on":
+    elif triggered_input == "bool_groups.value":
         page = 1
         selected_feature = None
     return page, selected_feature

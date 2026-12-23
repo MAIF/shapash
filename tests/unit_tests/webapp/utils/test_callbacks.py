@@ -559,7 +559,7 @@ class TestCallbacks(unittest.TestCase):
 
     def test_handle_page_navigation_3(self):
         page, selected_feature = handle_page_navigation(
-            triggered_input="bool_groups.on", page="3", selected_feature="column1"
+            triggered_input="bool_groups.value", page="3", selected_feature="column1"
         )
         assert page == 1
         assert selected_feature == None
