@@ -31,8 +31,8 @@ def summarize_el(dataframe: pd.DataFrame, mask: pd.DataFrame, prefix: str) -> pd
     pd.DataFrame
         Result of the summarize step
     """
-    matrix = dataframe.where(mask.to_numpy()).values.tolist()
-    summarized_matrix = [[x for x in ll if str(x) != "nan"] for ll in matrix]
+    rows = zip(dataframe.to_numpy().tolist(), mask.to_numpy().tolist(), strict=True)
+    summarized_matrix = [[x for x, keep in zip(row, keep_row, strict=True) if keep] for row, keep_row in rows]
     # Padding to create pd.DataFrame
     max_length = max(len(ll) for ll in summarized_matrix)
     for elem in summarized_matrix:

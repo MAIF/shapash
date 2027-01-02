@@ -14,6 +14,7 @@ from shapash.manipulation.summarize import (
     compute_corr,
     compute_features_import,
     group_contributions,
+    summarize,
     summarize_el,
 )
 
@@ -83,6 +84,25 @@ class TestSummarize(unittest.TestCase):
         expected.index = index_list
         assert xmatr.shape[0] == output.shape[0]
         assert output.equals(expected)
+
+    def test_summarize_keeps_missing_values_next_to_their_feature(self):
+        """
+        Test summarize with a missing feature value
+        """
+        contrib = pd.DataFrame([[0.5, -0.3, 0.1], [0.4, 0.2, -0.1]], columns=["c0", "c1", "c2"])
+        var_dict = pd.DataFrame([[2, 0, 1], [2, 0, 1]], columns=["f0", "f1", "f2"])
+        x_sorted = pd.DataFrame([[np.nan, 1.5, 7.0], [np.nan, 2.5, 8.0]], columns=["f0", "f1", "f2"])
+        mask = pd.DataFrame([[True, True, True], [True, False, True]], columns=["m1", "m2", "m3"])
+        output = summarize(contrib, var_dict, x_sorted, mask, {0: "a", 1: "b", 2: "c"}, {"a": "A", "b": "B", "c": "C"})
+        expected = pd.DataFrame(
+            [
+                ["C", np.nan, 0.5, "A", 1.5, -0.3, "B", 7.0, 0.1],
+                ["C", np.nan, 0.4, "B", 8.0, -0.1, np.nan, np.nan, np.nan],
+            ],
+            columns=[f"{name}_{i}" for i in (1, 2, 3) for name in ("feature", "value", "contribution")],
+            dtype=object,
+        )
+        assert_frame_equal(output, expected, check_dtype=False)
 
     def test_compute_features_import_1(self):
         """
